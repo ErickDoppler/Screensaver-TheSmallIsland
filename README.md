@@ -4,6 +4,15 @@ A Windows screensaver: inside a ruined capital ship ten kilometres across, a flo
 inside wall, a still lake, an island with one tree, and a worm under it. Outside, a storm. Everything you see is built
 and drawn by the program itself: no video, no downloaded models or textures.
 
+![The worm risen from the lake](docs/screenshots/worm.jpg)
+
+| | |
+|---|---|
+| ![The island and its tree](docs/screenshots/island.jpg) The island and its tree | ![The ship from the sea at noon](docs/screenshots/outside.jpg) The ship from the sea |
+| ![The dome above the storm clouds at dusk](docs/screenshots/above-the-storm.jpg) Above the storm at dusk | ![Moonlight through the holes](docs/screenshots/moonlight.jpg) Moonlight through the holes |
+
+![A shaft among the works](docs/screenshots/the-works.jpg)
+
 ## Get it
 
 Build it (below). `TheSmallIsland.scr` and `TheSmallIsland.exe` are the same single file.
