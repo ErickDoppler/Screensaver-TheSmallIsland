@@ -1649,10 +1649,15 @@ struct Renderer {
         e2 = target(w / 12, h / 12, false, 1, ms);
     }
 
+    Mat4 relVp;
+    Vec3 anchorNow{0, 0, 0}, headNow{0, 0, 0};   // (what the vertex shaders place things by: see island::Eye)
     void common(GLuint p, const Scene& s, const Mat4& vp, Vec3 eye, float mirror, float far_) {
         glUseProgram(p);
         auto loc = [&](const char* n) { return glGetUniformLocation(p, n); };
-        glUniformMatrix4fv(loc("uViewProj"), 1, GL_FALSE, vp.m);
+        (void)vp;
+        glUniformMatrix4fv(loc("uViewProj"), 1, GL_FALSE, relVp.m);
+        glUniform3f(loc("uAnchor"), anchorNow.x, anchorNow.y, anchorNow.z);
+        glUniform3f(loc("uHead"), headNow.x, headNow.y, headNow.z);
         glUniform3f(loc("uEye"), eye.x, eye.y, eye.z);
         glUniform3f(loc("uSun"), s.lightDir.x, s.lightDir.y, s.lightDir.z);   // (the light that is up: the sun, or the moon: the columns through the holes are its)
         glUniform3f(loc("uSunDir"), s.sunDir.x, s.sunDir.y, s.sunDir.z);
@@ -1863,8 +1868,8 @@ struct Renderer {
     void adapt(bool windowed) {
         static const char* pinned = std::getenv("MC_SCALE");
         if (pinned) { scale = static_cast<float>(std::atof(pinned)); return; }
-        if (!windowed) return;
-        constexpr double kWant = 1000.0 / 72.0;
+        if (!windowed) return;   // (A headset's eyes are drawn whole: shrinking them made the dome overhead a smear of big pixels.)
+        const double kWant = 1000.0 / 72.0;
         ++sinceChange;
         if (framesSeen > 3) {
             GLuint64 ns = 0;
@@ -1906,7 +1911,9 @@ struct Renderer {
         const Vec3 eye = view.at;
         const Basis basis = view.basis;
         const Mat4 proj = mat4Frustum(tanX0, tanX1, tanY0, tanY1, nearD, far_);
-        const Mat4 vp = proj * mat4View(basis, eye);
+        const Mat4 vp = proj * mat4View(basis, eye);   // (for what is culled: in the world's own numbers)
+        const Mat4 rel = proj * mat4View(basis, Vec3{0.0f, 0.0f, 0.0f});
+        relVp = rel, anchorNow = view.split ? view.anchor : eye, headNow = view.split ? view.head : Vec3{0.0f, 0.0f, 0.0f};
         const float hx = 0.5f * (tanX1 - tanX0), hy = 0.5f * (tanY1 - tanY0), cx = 0.5f * (tanX1 + tanX0), cy = 0.5f * (tanY1 + tanY0);
         const Vec3 rx = basis.x * hx, ry = basis.y * hy, rz = basis.z * -1.0f + basis.x * cx + basis.y * cy;
         const bool within = length(eye) < 4995.0f;
@@ -1945,7 +1952,9 @@ struct Renderer {
             glDepthMask(GL_TRUE);
             glEnable(GL_DEPTH_TEST);
             seePix = 4.0f * 2.0f * tanY / static_cast<float>(std::clamp(refl.h, 1, 540));   // (the lake's picture is rippled and soft: its boxes need not be fine)
+            relVp = rel * flip, anchorNow = Vec3{eye.x, -eye.y, eye.z}, headNow = Vec3{0.0f, 0.0f, 0.0f};
             things(s, vp * flip, eye, 1.0f, far_);
+            relVp = rel, anchorNow = view.split ? view.anchor : eye, headNow = view.split ? view.head : Vec3{0.0f, 0.0f, 0.0f};
         }
         mark("mirror");
         glBindFramebuffer(GL_FRAMEBUFFER, scene.fbo);
@@ -2824,7 +2833,8 @@ void World::draw(const Eye& eye, int w, int h, unsigned framebuffer, float fade)
     Eye e = eye;
     if (m.s.shake > 0.001f) {   // (at the duck's helm hardly at all: the sea sickness)
         const float k = m.mode == Mode::Duck ? 0.04f : 1.6f;
-        e.at += Vec3{std::sin(m.s.time * 37.0f), std::sin(m.s.time * 29.0f + 2.0f), std::sin(m.s.time * 31.0f + 4.0f)} * (m.s.shake * k);
+        const Vec3 jolt = Vec3{std::sin(m.s.time * 37.0f), std::sin(m.s.time * 29.0f + 2.0f), std::sin(m.s.time * 31.0f + 4.0f)} * (m.s.shake * k);
+        e.at += jolt, e.head += jolt;
     }
     m.r.draw(m.s, e, w, h, framebuffer, fade);
 }

@@ -15,6 +15,10 @@ namespace island {
 struct Eye {
     mc::Basis basis;
     mc::Vec3 at;
+    // In a headset the eye is `anchor` (the camera, a number that is the same for a while) plus `head` (a few metres at most, exact): the picture is
+    // worked out from the two apart, because as one float at five kilometres out the eye moves in steps of half a millimetre, and a wall a hand away shivers by pixels.
+    mc::Vec3 anchor{0.0f, 0.0f, 0.0f}, head{0.0f, 0.0f, 0.0f};
+    bool split = false;
     float left = -1.0f, right = 1.0f, down = -1.0f, up = 1.0f;
 };
 

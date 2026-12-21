@@ -1,7 +1,8 @@
 // The capital ship's shaders. kCommon goes in front of every one; kLit in front of every fragment shader that draws a thing in the world.
 
 const char* kCommon = R"(
-uniform mat4 uViewProj;
+uniform mat4 uViewProj;   // (turns and projects what is seen from the eye: it has no place in it)
+uniform vec3 uAnchor, uHead;   // the eye is uAnchor + uHead
 uniform vec3 uEye, uSun;
 uniform float uTime, uFcoef;
 uniform vec4 uBreach[9], uBreachU[9], uBreachS[9];   // the way of each hole and its half angle; a way across it, and how its edge is turned
@@ -83,7 +84,7 @@ invariant gl_Position;   // (its depth is laid first, then it is lit where that 
 #endif
 out float vLogz;
 void place(vec3 world) {
-    gl_Position = uViewProj * vec4(world, 1.0);
+    gl_Position = uViewProj * vec4((world - uAnchor) - uHead, 1.0);
     vLogz = 1.0 + gl_Position.w;
 #ifdef FAR_DEPTH
     // (far things: the same logarithmic depth, given at the corners instead of every pixel - over a box hundreds of metres off it is the same to a hair -

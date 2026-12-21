@@ -1,7 +1,7 @@
 // The Small Island: a screen saver. Inside a ruined capital ship ten kilometres across, a lake, a small island with one tree, and under it a worm.
 //
 //   TheSmallIsland        full screen (so does /s, as Windows starts a screen saver; /c and /p, its settings and its little preview, do nothing)
-//   TheSmallIsland --window 1920x1080 [--vr] [--camera 0..9] [--into seconds] [--fast] [--frames N --dump out.png] [--hidden] [--log file]
+//   TheSmallIsland --window 1920x1080 [--vr|--novr] [--camera 0..9] [--into seconds] [--fast] [--frames N --dump out.png] [--hidden] [--log file]
 //
 // F1 says what the keys are (kHelp). Left alone it is a film of ten minutes, and the worm sleeps. 1 is the rubber duck, third person: the worm wakes for it.
 // 2 to 9 and 0 stand at one place each; W A S D, Space and Ctrl take the camera over from where it is. Enter gives it back to the film; half a minute with
@@ -325,7 +325,7 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 int main(int argc, char** argv) {
     int width = 0, height = 0, frames = 0, held = -1;
     double into = 0.0;
-    bool hidden = false, headset = false, help = false, drive = false;
+    bool hidden = false, headset = false, noHeadset = false, help = false, drive = false;
     float startHour = 12.0f;
     int presses = 0;
     float duckX = 0.0f, duckZ = 0.0f;
@@ -357,6 +357,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(a, "--stir")) stirred = std::atoi(next());
         else if (!std::strcmp(a, "--hidden")) hidden = true;
         else if (!std::strcmp(a, "--vr")) headset = true;
+        else if (!std::strcmp(a, "--novr")) noHeadset = true;   // (no looking for a headset)
         else if (!std::strcmp(a, "--duckat")) duckPut = std::sscanf(next(), "%f,%f", &duckX, &duckZ) == 2;
         else if (!std::strcmp(a, "--fly")) flying = std::sscanf(next(), "%f,%f,%f,%f,%f", flyTo, flyTo + 1, flyTo + 2, flyTo + 3, flyTo + 4) == 5;   // (development: x,y,z,yaw,pitch by hand)
         else if (!std::strcmp(a, "--wake")) waking = true;   // (development)
@@ -470,6 +471,11 @@ int main(int argc, char** argv) {
         } else if (!on && vr::running()) vr::shutdown();
     };
     if (headset) toHeadset(true);
+    // A headset is looked for by itself: at the start, and again every little while until one is there (V puts it away, and then it is not looked for).
+    const bool lookFor = !headset && !noHeadset && !hidden && !dump && frames <= 0 && !grab;
+    bool putAway = false;
+    Uint64 lastLook = SDL_GetTicksNS();
+    if (lookFor && vr::init("The Small Island")) faceCamera(), board = false;
     SDL_RaiseWindow(win);   // (the keys and the mouse are its own from the start)
     SDL_SetWindowRelativeMouseMode(win, true);
     std::thread saving;
@@ -479,6 +485,10 @@ int main(int argc, char** argv) {
     while (running) {
         // The headset's frame comes first: it waits for the headset, and says where the head will be.
         if (vr::running() && vr::ended()) vr::shutdown();
+        if (lookFor && !putAway && !vr::running() && SDL_GetTicksNS() - lastLook > 15000000000ull) {
+            lastLook = SDL_GetTicksNS();
+            if (vr::init("The Small Island")) faceCamera(), board = false;
+        }
         const bool worn = vr::running() && vr::beginFrame(), stereo = worn && vr::shouldRender();
         SDL_Event e;
         stir *= 0.9f;
@@ -528,7 +538,7 @@ int main(int argc, char** argv) {
                     else if (c == SDL_SCANCODE_J) rate = rate > 1.0f ? 1.0f : kFast;
                     else if (c == SDL_SCANCODE_V) {
                         if (note > 0.0f) note = 0.0f;
-                        else toHeadset(!vr::running());
+                        else toHeadset(!vr::running()), putAway = !vr::running();
                     }
                     else if ((c >= SDL_SCANCODE_1 && c <= SDL_SCANCODE_0) || (c >= SDL_SCANCODE_KP_1 && c <= SDL_SCANCODE_KP_0)) {
                         const int k = (key - static_cast<int>(c >= SDL_SCANCODE_KP_1 ? SDL_SCANCODE_KP_1 : SDL_SCANCODE_1) + 1) % 10;
@@ -646,7 +656,8 @@ int main(int argc, char** argv) {
                 eye.basis.x = room.out(v.basis.x);
                 eye.basis.y = room.out(v.basis.y);
                 eye.basis.z = room.out(v.basis.z);
-                eye.at = world.cameraAt() + room.out(v.position);
+                eye.anchor = world.cameraAt(), eye.head = room.out(v.position), eye.split = true;
+                eye.at = eye.anchor + eye.head;
                 eye.left = v.tanLeft, eye.right = v.tanRight, eye.down = v.tanDown, eye.up = v.tanUp;
                 GLint format = 0;
                 glBindTexture(GL_TEXTURE_2D, v.texture);
@@ -671,6 +682,9 @@ int main(int argc, char** argv) {
                 SDL_GL_SwapWindow(win);
                 blanked = true;
             }
+        } else if (worn) {
+            // (the headset is worn but wants no picture this frame: the window is still left alone)
+            setPace(0);
         } else {
             setPace(1);
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -704,7 +718,7 @@ int main(int argc, char** argv) {
             wanted_picture = false;
         }
         if (worn) vr::endFrame();
-        if (!stereo) blanked = false, SDL_GL_SwapWindow(win);
+        if (!worn) blanked = false, SDL_GL_SwapWindow(win);
         if (last) running = false;
     }
     if (frames > 0) {
