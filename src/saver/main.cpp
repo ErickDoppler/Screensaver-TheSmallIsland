@@ -59,6 +59,7 @@ const char* const kHelp =
     "9 - in by a great way\n"
     "0 - the sea from above\n"
     "Enter - back to the film (ten minutes)\n"
+    "F - the time of day, two hours on (the app starts at noon)\n"
     "|||\n"
     "# \xC2\xA0\n"
     "\n"
@@ -325,6 +326,8 @@ int main(int argc, char** argv) {
     int width = 0, height = 0, frames = 0, held = -1;
     double into = 0.0;
     bool hidden = false, headset = false, help = false, drive = false;
+    float startHour = 12.0f;
+    int presses = 0;
     float duckX = 0.0f, duckZ = 0.0f;
     bool duckPut = false;
     const char* dump = nullptr;
@@ -332,6 +335,7 @@ int main(int argc, char** argv) {
     bool wanted_picture = false;
     float flyTo[5] = {0, 0, 0, 0, 0};
     bool flying = false, waking = false;
+    const char* simWorm = nullptr;
     float showcase = -1.0f;
     bool studio = false;
     int restScene = -1;   // (development) 0: the worm at rest alone, 1: with a slab at the water's level
@@ -356,6 +360,9 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(a, "--duckat")) duckPut = std::sscanf(next(), "%f,%f", &duckX, &duckZ) == 2;
         else if (!std::strcmp(a, "--fly")) flying = std::sscanf(next(), "%f,%f,%f,%f,%f", flyTo, flyTo + 1, flyTo + 2, flyTo + 3, flyTo + 4) == 5;   // (development: x,y,z,yaw,pitch by hand)
         else if (!std::strcmp(a, "--wake")) waking = true;   // (development)
+        else if (!std::strcmp(a, "--presses")) presses = std::atoi(next());   // (development) F pressed this many times at the start
+        else if (!std::strcmp(a, "--hour")) startHour = static_cast<float>(std::atof(next()));   // (development) the sky's clock at the start (it is noon otherwise)
+        else if (!std::strcmp(a, "--simworm") && i + 1 < argc) simWorm = argv[++i];   // (development) the attack with no picture; its path to this file; MC_SIMSECS, MC_SIMLURE=x,z
         else if (!std::strcmp(a, "--dumpworm") && i + 1 < argc) dumpWorm = argv[++i];
         else if (!std::strcmp(a, "--restscene") && i + 1 < argc) restScene = std::atoi(argv[++i]);
         else if (!std::strcmp(a, "--studio")) studio = true;   // (development) only the worm, on a plane
@@ -395,7 +402,15 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (duckPut) world.putDuck(duckX, duckZ, std::atan2(-duckX, duckZ));   // (facing the middle)
+    world.setHour(startHour);
+    for (int i = 0; i < presses; ++i) world.nextTwoHours();
     if (waking) world.wake();
+    if (simWorm) {
+        float lx = 60.0f, lz = 40.0f;
+        if (const char* e = std::getenv("MC_SIMLURE")) std::sscanf(e, "%f,%f", &lx, &lz);
+        world.simulateWorm(simWorm, std::getenv("MC_SIMSECS") ? static_cast<float>(std::atof(std::getenv("MC_SIMSECS"))) : 600.0f, lx, lz);
+        return 0;
+    }
     if (showcase >= 0.0f) world.showcase(showcase);
     if (studio && showcase >= 0.0f) world.studio();
     if (restScene >= 0) world.restScene(restScene);
@@ -508,6 +523,7 @@ int main(int argc, char** argv) {
                     else if (c == SDL_SCANCODE_F1) help = !help, note = 0.0f;
                     else if (c == SDL_SCANCODE_Q) world.slower(), touched = true;
                     else if (c == SDL_SCANCODE_E) world.faster(), touched = true;
+                    else if (c == SDL_SCANCODE_F) world.nextTwoHours(), touched = true;
                     else if (c == SDL_SCANCODE_J) rate = rate > 1.0f ? 1.0f : kFast;
                     else if (c == SDL_SCANCODE_V) {
                         if (note > 0.0f) note = 0.0f;

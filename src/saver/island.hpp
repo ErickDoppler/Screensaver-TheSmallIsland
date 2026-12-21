@@ -62,6 +62,7 @@ public:
     void studio();   // (development) with nothing but a plane
     void showcase(float jaw);   // (development) the worm held still in the air, for looking at
     void wake();   // (development) the worm is stirred at once
+    void simulateWorm(const char* path, float seconds, float lureX, float lureZ);   // (development) the whole attack, no picture: numbers
     void jumpTo(double seconds);   // (development) the film's clock
 
     // The camera, as the headset's room is put on it.
@@ -74,6 +75,8 @@ public:
     float speed() const;         // what is flown or swum, m/s (log)
     void slower();
     void faster();
+    void nextTwoHours();         // F: the sky's clock two hours on, fast
+    void setHour(float hour);    // (development) the sky's clock set at once
     void log() const;
 
 private:

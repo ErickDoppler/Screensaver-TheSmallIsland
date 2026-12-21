@@ -121,10 +121,15 @@ void unhang(std::vector<Box>& v, Held held, Ground ground, Vec3 up, std::uint32_
         const Vec3 from = v[bi].o, down = ground(from);
         const bool toBox = bj < n && best < length(from - down) + 40.0f;
         const Vec3 to = toBox ? v[bj].o : down;
-        const int strands = best > 60.0f ? 3 : 2;
+        // (thick enough to be drawn from far, and to look as if they hold: thicker the further they reach and the bigger what hangs from them)
+        float biggest = 0.0f;
+        for (std::size_t a = 0; a < n; ++a)
+            if (static_cast<std::size_t>(find(static_cast<int>(a))) == ri) biggest = std::max(biggest, std::max({length(v[a].ax), length(v[a].ay), length(v[a].az)}));
+        const float thick = std::clamp(0.7f + 0.035f * best + 0.08f * biggest, 1.0f, 3.5f);
+        const int strands = best > 60.0f || biggest > 12.0f ? 3 : 2;
         for (int q = 0; q < strands; ++q) {
             const Vec3 side{rr.signedUnit() * reach(v[bi], {1, 0, 0}) * 0.5f, rr.signedUnit() * reach(v[bi], {0, 1, 0}) * 0.5f, rr.signedUnit() * reach(v[bi], {0, 0, 1}) * 0.5f};
-            more.push_back(beam(from + side, to + side * 0.3f, rr.range(0.3f, 0.7f), q == 0 ? rebar : tone(rr, kDark), kMetal, 1.0f));
+            more.push_back(beam(from + side, to + side * 0.3f, thick * rr.range(0.8f, 1.2f), q == 0 ? rebar : tone(rr, kDark), kMetal, 1.0f));
         }
     }
     std::vector<Box> all;
@@ -205,7 +210,7 @@ bool Ship::breached(Vec3 d, float wider) const {
         const float c = dot(d, b.dir);
         if (c < std::cos(b.angle * 1.4f + wider)) continue;
         const float phi = std::atan2(dot(d, b.v), dot(d, b.u));
-        if (std::acos(clampf(c, -1.0f, 1.0f)) < b.angle * (1.0f + 0.22f * std::sin(5.0f * phi + b.turn) + 0.14f * std::sin(11.0f * phi + 2.0f * b.turn)) + wider) return true;
+        if (std::acos(clampf(c, -1.0f, 1.0f)) < b.angle * b.rim(phi) + wider) return true;
     }
     return false;
 }
@@ -259,6 +264,10 @@ void Ship::build(bool damaged) {
         b.v = cross(b.dir, b.u);
         b.angle = degrees * kDegree;
         b.turn = turn;
+        {   // (its own form: every hole is torn differently, whatever its size; the same every time the ship is made)
+            Rng r(hashCombine(0x42524348u, static_cast<std::uint64_t>(breaches.size())));
+            b.elong = r.range(0.0f, 0.32f), b.a1 = r.range(0.08f, 0.26f), b.a2 = r.range(0.05f, 0.17f), b.f1 = static_cast<float>(static_cast<int>(r.range(3.0f, 8.0f)));
+        }
         breaches.push_back(b);
     };
     breach(kSun + Vec3{0.02f, 0.0f, -0.03f}, 17.0f, 0.7f);    // the great one: its light is on the island
@@ -789,7 +798,7 @@ void Ship::wreckage(const Breach& b, int seed) {
     const float round_ = kTau * b.angle;
     const int teeth = std::max(8, static_cast<int>(round_ * 4900.0f / 130.0f));
     auto edge = [&](float phi, float in) {
-        const float a = b.angle * (1.0f + 0.22f * std::sin(5.0f * phi + b.turn) + 0.14f * std::sin(11.0f * phi + 2.0f * b.turn)) * in;
+        const float a = b.angle * b.rim(phi) * in;
         return normalize(b.dir * std::cos(a) + (b.u * std::cos(phi) + b.v * std::sin(phi)) * std::sin(a));
     };
     for (int k = 0; k < teeth; ++k) {

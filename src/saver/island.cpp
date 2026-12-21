@@ -398,6 +398,37 @@ struct Scene {
     Island island;
     bool damaged = false;
     float time = 0.0f;
+    // the sky's clock: it starts at noon, F puts it two hours on, and the sun and the moon keep to their arcs (the great hole's light at noon)
+    float hour = 12.0f, hourFrom = 12.0f, hourGoal = 12.0f, hourT = 1.0f, hourLen = 1.0f, skyClock = 0.0f, warp = 0.0f;
+    Vec3 sunDir = capital::kSun, moonDir = {0.0f, -1.0f, 0.0f}, lightDir = capital::kSun, lightCol = {1.0f, 1.0f, 1.0f};
+    float night = 0.0f, twilight = 0.0f, hourAngle = 0.0f;
+    void celestial() {
+        const float lat = 40.0f * kDegree;
+        const Vec3 up{0.0f, 1.0f, 0.0f}, h0 = normalize(Vec3{capital::kSun.x, 0.0f, capital::kSun.z});
+        const Vec3 axis = normalize(h0 * (-std::cos(lat)) + up * std::sin(lat));
+        auto turn = [&](Vec3 v, float a) { return v * std::cos(a) + cross(axis, v) * std::sin(a) + axis * (dot(axis, v) * (1.0f - std::cos(a))); };
+        hourAngle = (hour - 12.0f) * 15.0f * kDegree;
+        sunDir = turn(capital::kSun, hourAngle);
+        moonDir = turn(capital::kSun, hourAngle + 165.0f * kDegree);
+        const float es = std::asin(clampf(sunDir.y, -1.0f, 1.0f)), em = std::asin(clampf(moonDir.y, -1.0f, 1.0f));
+        const float wS = smoothstep(-0.09f, 0.14f, es), warm = 1.0f - smoothstep(0.0f, 0.38f, es), wM = (1.0f - wS) * smoothstep(-0.03f, 0.14f, em);
+        const Vec3 sunCol{1.0f, 1.0f - 0.38f * warm, 1.0f - 0.66f * warm}, moonCol{0.16f, 0.22f, 0.40f};
+        lightCol = sunCol * wS + moonCol * wM;
+        lightDir = normalize(sunDir * (wS + 1e-3f) + moonDir * wM);
+        night = 1.0f - smoothstep(-0.14f, 0.07f, es);
+        twilight = smoothstep(-0.14f, 0.0f, es) * (1.0f - smoothstep(0.0f, 0.26f, es));
+    }
+    void clockStep(float dt) {
+        if (hourT < 1.0f) {
+            hourT = std::min(1.0f, hourT + dt / hourLen);
+            const float e = hourT * hourT * (3.0f - 2.0f * hourT);
+            hour = hourFrom + (hourGoal - hourFrom) * e;
+            warp = std::sin(3.14159265f * hourT);
+        } else hour = hourGoal, warp = approach(warp, 0.0f, 3.0f, dt);
+        skyClock += dt * (1.0f + warp * 40.0f);   // (what the fast-forward is: the clouds and the stars race)
+        celestial();
+    }
+    void nextTwoHours() { hourFrom = hour, hourGoal += 2.0f, hourT = 0.0f, hourLen = clampf((hourGoal - hourFrom) * 1.5f, 1.5f, 7.0f); }
     // the trap: the island is the crown of the worm's skull
     Act act = Act::Peace;
     float actAt = 0.0f, integrity = 100.0f, shake = 0.0f, red = 0.0f;
@@ -502,7 +533,7 @@ struct Scene {
         std::vector<Vec3> out;
         Vec3 flatBack = Vec3{-heading.x, 0.0f, -heading.z};
         flatBack = length(flatBack) > 0.05f ? normalize(flatBack) : Vec3{0.0f, 0.0f, 1.0f};
-        const float bend = 180.0f, total = beast.length * kWormScale + 150.0f;
+        const float bend = 5.8f * 2.0f * beast.radius * kWormScale, total = beast.length * kWormScale + 150.0f;
         float theta = std::asin(clampf(heading.y, -1.0f, 1.0f));   // (the way back, below level by as much as the head points up)
         Vec3 p = head;
         for (float s = 12.0f; s < total; s += 12.0f) {
@@ -533,6 +564,8 @@ struct Scene {
     }
     Vec3 restHead{0, 0, 0}, restHeading{0, 0, -1}, restCrown{0, 1, 0};   // (where it lies asleep: the head and the way it points; the body hangs from it)
     bool relaxing = false;   // (after coming home: the body still settling into its hang)
+    std::vector<Vec3> relaxDir, relaxTo;   // (the way each part of the body leads away from the one before it: as it lay, and as it hangs)
+    std::vector<float> relaxLen;
     // Asleep in the middle of the lake: the head pitched, the island level on it at the middle of the lake, and the head's top at the island just under the water.
     void rest() {
         pickSeat();
@@ -546,6 +579,7 @@ struct Scene {
             ride();
             head = head - carried;
         }
+        vel = {0.0f, 0.0f, 0.0f}, airW = yawRate = pitchRate = accel = 0.0f, wasAbove = false, homeStage = 0;
         head.y -= 1.4f;   // (the island's foot is a metre under the top of the head: the top is then 0.4 m under the water, and the island's own ground stands out of it)
         layTrail();
         ride();
@@ -611,12 +645,19 @@ struct Scene {
     }
     void go(Act a) {
         act = a, actAt = 0.0f;
-        logMessage("worm: act %d head %.0f %.0f %.0f heading %.2f %.2f %.2f", static_cast<int>(a), static_cast<double>(head.x), static_cast<double>(head.y), static_cast<double>(head.z), static_cast<double>(heading.x), static_cast<double>(heading.y), static_cast<double>(heading.z));
+        logMessage("worm: t %.1f act %d head %.0f %.0f %.0f heading %.2f %.2f %.2f", static_cast<double>(time), static_cast<int>(a), static_cast<double>(head.x), static_cast<double>(head.y), static_cast<double>(head.z), static_cast<double>(heading.x), static_cast<double>(heading.y), static_cast<double>(heading.z));
     }
     // The trap: the one who comes to the island is swum out to.
     void trigger(bool force = false) {
         if (act != Act::Peace || (coolDown > 0.0f && !force)) return;
         armed = false;
+        vel = {0.0f, 0.0f, 0.0f}, pace = 0.0f, yawRate = pitchRate = accel = airW = 0.0f;
+        relaxing = false, wasAbove = false, homeStage = 0, exitAt = entryAt = Vec3{head.x, 0.0f, head.z}, entryTime = -1e9f;
+        // it leaps the way it lies, turned towards the prey as far as a wide turn allows
+        const Vec3 t = prey();
+        const float restYaw = yawOf(restHeading);
+        aimYaw = std::hypot(t.x - head.x, t.z - head.z) > 40.0f ? restYaw + clampf(std::remainder(std::atan2(t.x - head.x, -(t.z - head.z)) - restYaw, kTau), -0.7f, 0.7f) : restYaw;
+        ring(isleAt, 1.0f);
         go(Act::Stir);
     }
     Vec3 prey() const { return lureOn ? lure : Vec3{-380.0f, 12.0f, 260.0f}; }
@@ -744,6 +785,140 @@ struct Scene {
     }
     bool moving() const { return act != Act::Peace; }
 
+    // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+    // The attack. One piece of motion, from the sleeping worm back to the sleeping worm, and nothing in it is placed by hand: the head is flown (a speed and a heading,
+    // both changed only through smoothed rates), the body is the path the head has left, and every turn the head makes, in the plan or in the vertical, is no tighter than
+    // five of its own diameters.
+    //   Stir/Rise  the head comes up out of the lake the way it lies (nose up, the body hanging under it), speeds up smoothly along its own heading, the body streaming out
+    //              of the water after it, and the jaw opens; it bends a little towards the prey, no more than a turn that wide allows
+    //   Strike     the gravity takes it: a parabola, over the prey, with the mouth open
+    //   Drag       it goes into the lake, and pulls out of the dive in one wide curve
+    //   Home       out of the dive at once, and up to the surface in one wide curve, slower and slower; there only the island is seen, level on the head as it lies,
+    //              the head itself just under the water and the neck and body hanging from it as they hang when it sleeps. In that pose, which does not change, it goes
+    //              to the middle: slowly, on a wide turn, with next to no wake, and stops there exactly as it lay
+    //   Peace      the body sinks back into its hang (slowly, under the water); two minutes later it can be woken again
+    // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+    static float yawOf(Vec3 h) { return std::atan2(h.x, -h.z); }
+    static float pitchOf(Vec3 h) { return std::asin(clampf(h.y, -1.0f, 1.0f)); }
+    static Vec3 dirOf(float yaw, float pitch) { const float c = std::cos(pitch); return {std::sin(yaw) * c, std::sin(pitch), -std::cos(yaw) * c}; }
+    static float mod2pi(float a) { a = std::fmod(a, kTau); return a < 0.0f ? a + kTau : a; }
+    float headDia() const { return 2.0f * beast.radius * kWormScale; }
+    float turnR() const { return 4.5f * headDia(); }   // (the tightest curve the head is asked for anywhere: about four head diameters, the body bending a little wider than that)
+    float surfY() const { return restHead.y; }          // (the height of the head's middle when the top of the skull is at the water)
+
+    // The shortest way, a turn, a straight and a turn, of radius `r`, from where the head is to where it must be (plan only; angles as yawOf). `first` is the way to turn
+    // now: +1 to the left, -1 to the right, 0 straight on.
+    struct Dub { int first = 0; float total = 1e9f; };
+    static Dub dubins(float x0, float z0, float yaw0, float x1, float z1, float yaw1, float r) {
+        const float dx = (x1 - x0) / r, dy = -(z1 - z0) / r, d = std::hypot(dx, dy), ph = std::atan2(dy, dx);
+        const float al = mod2pi((kPi * 0.5f - yaw0) - ph), be = mod2pi((kPi * 0.5f - yaw1) - ph);
+        const float sa = std::sin(al), sb = std::sin(be), ca = std::cos(al), cb = std::cos(be), cab = std::cos(al - be);
+        Dub best;
+        auto word = [&](int a, int b, float t, float p, float q) {   // (a: the way of the first turn, b: of the last; +1 left)
+            if (t > kTau - 0.06f) t = 0.0f;   // (a hair the wrong side of straight on is not a whole turn)
+            if (q > kTau - 0.06f) q = 0.0f;
+            const float total = (t + p + q) * r;
+            if (!(total < best.total) || !std::isfinite(total)) return;
+            best.total = total;
+            best.first = t > 0.01f ? a : (p > 0.01f ? 0 : b);
+        };
+        {   // left, straight, left
+            const float p2 = 2.0f + d * d - 2.0f * cab + 2.0f * d * (sa - sb), t1 = std::atan2(cb - ca, d + sa - sb);
+            if (p2 >= 0.0f) word(1, 1, mod2pi(t1 - al), std::sqrt(p2), mod2pi(be - t1));
+        }
+        {   // right, straight, right
+            const float p2 = 2.0f + d * d - 2.0f * cab + 2.0f * d * (sb - sa), t1 = std::atan2(ca - cb, d - sa + sb);
+            if (p2 >= 0.0f) word(-1, -1, mod2pi(al - t1), std::sqrt(p2), mod2pi(-be + t1));
+        }
+        {   // left, straight, right
+            const float p2 = -2.0f + d * d + 2.0f * cab + 2.0f * d * (sa + sb);
+            if (p2 >= 0.0f) {
+                const float p = std::sqrt(p2), t0 = std::atan2(-ca - cb, d + sa + sb) - std::atan2(-2.0f, p);
+                word(1, -1, mod2pi(t0 - al), p, mod2pi(t0 - mod2pi(be)));
+            }
+        }
+        {   // right, straight, left
+            const float p2 = d * d - 2.0f + 2.0f * cab - 2.0f * d * (sa + sb);
+            if (p2 >= 0.0f) {
+                const float p = std::sqrt(p2), t0 = std::atan2(ca + cb, d - sa - sb) - std::atan2(2.0f, p);
+                word(-1, 1, mod2pi(al - t0), p, mod2pi(be - t0));
+            }
+        }
+        return best;
+    }
+
+    // The last curve home: from level, at depth, up to the head's own pitch, at the middle. Where it starts, and the way along the lake it runs.
+    float finalR() const { return turnR() * 1.1f; }
+    Vec3 flatRest() const { return normalize(Vec3{restHeading.x, 0.0f, restHeading.z} + Vec3{1e-6f, 0.0f, 0.0f}); }
+    float finalRise() const { return finalR() * (1.0f - std::cos(seatSlope)); }
+    float finalRun() const { return finalR() * std::sin(seatSlope); }
+    Vec3 finalStart() const { return restHead - flatRest() * finalRun() + Vec3{0.0f, -finalRise(), 0.0f}; }
+    float bottomY() const { return finalStart().y; }   // (how deep the dive is taken: where the curve up to the surface begins)
+    Vec3 finalAt(float theta) const {   // the point of the last curve where its tangent is `theta` above level
+        const float R = finalR();
+        return restHead + flatRest() * (R * (std::sin(theta) - std::sin(seatSlope))) + Vec3{0.0f, R * (std::cos(seatSlope) - std::cos(theta)), 0.0f};
+    }
+
+    static constexpr float kExit = 86.0f, kLaunch = 12.0f * kDegree, kCruise = 50.0f, kTraverse = 28.0f, kRiseEnd = 0.3f, kDragV = 55.0f;   // (m/s along the way out; the angle of the climb; the speed of the long turn)
+    float airW = 0.0f, yawRate = 0.0f, pitchRate = 0.0f, accel = 0.0f;
+    float aimYaw = 0.0f, homeTotal = 1.0f, finalT = 0.0f, finalV0 = 1.0f, finalClock = 0.0f, relaxT = 0.0f, ringClock = 0.0f;
+    Vec3 vel{0.0f, 0.0f, 0.0f}, finalErr{0.0f, 0.0f, 0.0f}, finalErrV{0.0f, 0.0f, 0.0f};
+    int homeStage = 0;   // 0 up to the surface, 1 round to the line to the middle, 2 along it and stop, 3 settle
+    std::vector<Vec3> neckLoc;   // (the neck: where each part of it is from the head, in the head's own frame: right, up, forward)
+    std::deque<Vec3> spine;      // (and the path the end of the neck has gone, which the rest of the body lies along)
+    Vec3 arcOrigin{0.0f, 0.0f, 0.0f}, Bpos{0.0f, 0.0f, 0.0f}, Bhead{0.0f, 0.0f, -1.0f};
+    Vec3 settleV{0.0f, 0.0f, 0.0f};
+    float settleYawV = 0.0f;
+    float arcYaw = 0.0f, arcTheta0 = 0.0f, settleClock = 0.0f, homeV = 0.0f;
+    static constexpr float kLead = 900.0f;   // (metres of straight line before the last curve: it comes to it lined up)
+    bool wasAbove = false;
+    Vec3 exitAt{0.0f, 0.0f, 0.0f}, entryAt{0.0f, 0.0f, 0.0f};
+    float entryTime = -1e9f;
+
+    // How much of gravity the head is under: nothing in the water, all of it clear of it; it changes no faster than a second and a half, so the head's path has no corner in it.
+    void airUpdate(float dt) {
+        const float h = head.y - surfY();
+        // (up: not until it is high enough and has the speed for a curve as wide as it must be - at the top of the arc the radius of the curve is the speed across it squared over g)
+        const float want = vel.y > 0.0f ? smoothstep(150.0f, 200.0f, h) * smoothstep(0.93f, 0.99f, pace / kExit) : smoothstep(40.0f, 130.0f, h);
+        airW += clampf(want - airW, -dt * 1.6f, dt * 0.45f);   // (it takes gravity on slowly, and lets it go as the water takes the head)
+    }
+    // Keeps the crown upward (no roll): where the island is level, it is level.
+    void crownUpdate(float dt, float tau) {
+        const Vec3 up{0.0f, 1.0f, 0.0f};
+        Vec3 t = up - heading * dot(up, heading);
+        if (length(t) < 0.2f) return;
+        t = normalize(t);
+        crown += (t - crown) * (1.0f - std::exp(-dt / tau));
+        crown -= heading * dot(crown, heading);
+        crown = length(crown) > 0.05f ? normalize(crown) : t;
+    }
+    // One step of the head: the turns it is asked for (rad/s, yaw and pitch), the speed it is asked for, and gravity by how clear of the water it is. Every one of them
+    // goes in through a smoothing, so that the head's heading, its speed and its turning have no jumps: it has no more than a gentle change of any of them at any time.
+    float yawSlew = 0.0f;
+    void flyStep(float yawWant, float pitchWant, float vWant, float aMax, float dt) {
+        float yaw = yawOf(heading), pitch = pitchOf(heading);
+        const float lim = std::max(pace, 0.5f) / (turnR() * 1.02f), tot = std::hypot(yawWant * std::cos(pitch), pitchWant);
+        if (tot > lim) yawWant *= lim / tot, pitchWant *= lim / tot;
+        const float k1 = 1.0f - std::exp(-dt / 1.4f);
+        if (yawSlew > 0.0f) yawRate += clampf(yawWant * (1.0f - airW) - yawRate, -yawSlew * dt, yawSlew * dt);   // (the head is far from the point that is steered: how fast the turn comes and goes is how hard it is thrown about)
+        else yawRate += (yawWant * (1.0f - airW) - yawRate) * k1;
+        pitchRate += (pitchWant * (1.0f - airW) - pitchRate) * k1;
+        yaw += yawRate * dt, pitch = clampf(pitch + pitchRate * dt, -1.2f, 1.2f);
+        const float aWant = clampf((vWant - pace) / 2.5f, -aMax, aMax) * (1.0f - airW);
+        accel += (aWant - accel) * (1.0f - std::exp(-dt / 1.2f));
+        const Vec3 powered = dirOf(yaw, pitch) * std::max(pace + accel * dt, 0.0f), ball = vel + Vec3{0.0f, -9.81f * dt, 0.0f}, was = vel;
+        vel = powered + (ball - powered) * airW;
+        head += (was + vel) * (0.5f * dt);
+        pace = length(vel);
+        if (pace > 0.05f) heading = normalize(vel);
+        crownUpdate(dt, 0.5f);
+    }
+    void leaveTrail() {   // (the head leaves a point every twelve metres)
+        if (trail.empty() || length(head - trail.front()) > 12.0f) trail.push_front(head), wetSync(), wetAt.push_front(headWetAt);
+        const std::size_t most = static_cast<std::size_t>(beast.length * kWormScale / 12.0f) + 24;
+        while (trail.size() > most) trail.pop_back();
+    }
+
     void encounter(float dt) {
         actAt += dt;
         const float flat = std::hypot(lure.x - isleAt.x, lure.z - isleAt.z);
@@ -752,144 +927,208 @@ struct Scene {
         if (act == Act::Peace && armed && lureOn && flat < 130.0f) trigger();
         disturb = approach(disturb, act == Act::Stir ? 1.0f : act == Act::Rise || act == Act::Strike || act == Act::Drag ? 0.7f : 0.0f, act == Act::Stir ? 1.4f : 4.0f, dt);
         if (act == Act::Peace) coolDown = std::max(0.0f, coolDown - dt);
-        // Every move is a curve the head can make with the body behind it: it turns no tighter than a few hundred metres across, and speeds up and slows down gently.
-        const Vec3 flatHead = length(Vec3{heading.x, 0, heading.z}) > 0.05f ? normalize(Vec3{heading.x, 0, heading.z}) : Vec3{0, 0, -1};
-        auto swim = [&](Vec3 toward, float speed, float radius) { crawl(toward, speed, speed / radius, dt); };
-        // After the strike it has what it has: its speed, and a turn it can make only as tight as that speed lets a body this long go round (the side force it can put on the water
-        // is some five metres a second squared, so a circle is the square of its speed over five across): at sixty a second that is more than half a kilometre, and it goes on
-        // forward, down into the lake, until it has slowed enough to turn round.
-        auto swimInertial = [&](Vec3 toward, float speed, float radius) {
-            pace = approach(pace, speed, 6.0f, dt);   // (the water takes its speed away, six metres a second each second: a body this size does not coast far)
-            const float r = std::max(radius, pace * pace / 5.0f);
-            crawl(toward, speed, std::max(pace, 2.0f) / r, dt);
-        };
+        const bool wasAboveNow = head.y > surfY() + 20.0f;
         switch (act) {
-            case Act::Stir: {   // it wakes: the whole worm is lifted, straight up and nothing else - no turning, no sideways, the jaw shut - for the first seconds
-                constexpr float kLift = 3.5f, kHeight = 30.0f;
-                auto ease = [](float u) { return u * u * (3.0f - 2.0f * u); };
-                const float rise = kHeight * (ease(clampf(actAt / kLift, 0.0f, 1.0f)) - ease(clampf((actAt - dt) / kLift, 0.0f, 1.0f)));
-                head.y += rise;
-                for (Vec3& t : trail) t.y += rise;   // (the body with it, as it is: it does not bend or move against the head)
-                spin = {0.0f, 0.0f, 0.0f};
-                pace = 0.0f;
-                if (actAt > kLift) {
-                    go(Act::Rise);
-                    ring(isleAt, 1.0f);
-                    shake = 0.3f;
+            case Act::Stir:   // it wakes: up out of the water, the way it lies, faster and faster, the jaw coming open
+            case Act::Rise: {
+                airUpdate(dt);
+                const float yawWant = clampf(0.4f * std::remainder(aimYaw - yawOf(heading), kTau), -1.0f, 1.0f);
+                flyStep(yawWant, 1.0f * (kLaunch - pitchOf(heading)), kExit * (act == Act::Stir ? smoothstep(0.0f, 1.2f, actAt) : 1.0f), 17.0f, dt);   // (the pitch comes down as fast as a curve that wide allows, the speed goes up as fast as it can be borne)
+                jaw = approach(jaw, 0.95f, 2.2f, dt);
+                if (act == Act::Stir && head.y > surfY() + 60.0f) go(Act::Rise), shake = 0.15f;
+                if (airW > 0.97f) go(Act::Strike);
+                break;
+            }
+            case Act::Strike:   // over the prey, with the mouth open, and down by gravity alone
+                airUpdate(dt);
+                flyStep(0.0f, 0.0f, kExit, 9.0f, dt);
+                jaw = approach(jaw, head.y - surfY() < 50.0f && vel.y < 0.0f ? 0.35f : 0.95f, 1.6f, dt);
+                if (head.y - surfY() < 24.0f && vel.y < 0.0f) go(Act::Drag);
+                if (actAt > 60.0f) go(Act::Drag);
+                break;
+            case Act::Drag: {   // into the lake, and out of the dive in one wide curve at the depth it has to be
+                airUpdate(dt);
+                const float d = std::max(head.y - bottomY() - 0.85f * pace, 0.0f);   // (the pitch is turned with a lag: the curve is begun that much sooner, so that it comes out level at the depth)
+                const float pitchD = -std::min(std::acos(clampf(1.0f - d / finalR(), -1.0f, 1.0f)), 0.52f);
+                flyStep(0.0f, 0.5f * (pitchD - pitchOf(heading)), kDragV, 6.0f, dt);   // (it keeps its speed while the rest of it is still coming down: the tail follows where the head went, and has to be pulled into the lake)
+                jaw = approach(jaw, 0.0f, 3.0f, dt);
+                bool tailUp = false;
+                for (const Vec3& p : trail) if (p.y > -70.0f) { tailUp = true; break; }
+                if ((airW < 0.05f && head.y < bottomY() + 20.0f && std::abs(pitchOf(heading)) < 0.015f && pace < kDragV + 3.0f && !tailUp) || actAt > 120.0f) {
+                    homeStage = 0, finalClock = -1.0f;
+                    go(Act::Home);
                 }
                 break;
             }
-            case Act::Rise:   // the head comes up out of the water, the island with it and the lake pouring off it
-                swim(head + flatHead * 120.0f + Vec3{0.0f, 130.0f, 0.0f}, 60.0f, 110.0f);
-                jaw = approach(jaw, 0.95f, 0.8f, dt);
-                if (head.y > 75.0f || actAt > 8.0f) go(Act::Strike);
-                break;
-            case Act::Strike: {   // and down on whoever came
-                // (It looks at what it goes for, and the mouth, in front of the head, is what arrives. An aim that was a mouth's length short of the prey along the way the head
-                // already points moved whenever the head turned: near the end it chased its own turning, and the head shook.)
-                const float dist = length(mouth() - prey());
-                swim(prey(), clampf(dist * 0.45f, 45.0f, 90.0f), 110.0f);
-                jaw = approach(jaw, length(mouth() - prey()) < 80.0f ? 0.25f : 1.0f, 0.3f, dt);
-                if (length(mouth() - prey()) < 40.0f + pace * dt || actAt > 18.0f) {
-                    go(Act::Drag);
-                    grabbedAt = prey();
-                    shake = 0.8f;
-                    ring(mouth(), 1.0f);
-                }
-                break;
-            }
-            case Act::Drag:   // with it down, in one long curve into the lake
-                swimInertial(head + flatHead * 200.0f + Vec3{0.0f, -220.0f, 0.0f}, 16.0f, 320.0f);   // (the bend of a body this thick is wide: a turn tighter than a few body-widths would break its neck)
-                jaw = approach(jaw, 0.2f, 0.4f, dt);
-                lureCarried = lureOn && mouth().y > 1.0f;
-                if (lureCarried) lure = mouth();
-                if ((head.y < restHead.y - 40.0f && actAt > 3.0f) || actAt > 24.0f) go(Act::Home);
-                break;
-            case Act::Home: {   // it calms down where it is, swims back to where it sleeps and lies down there exactly as it did: the head pitched, the island level and at the middle
+            case Act::Home: {
                 red = approach(red, 0.0f, 1.0f, dt);
                 jaw = approach(jaw, 0.0f, 1.0f, dt);
                 lureCarried = false;
-                // It comes back to the middle along the line it lies on: a waypoint three hundred metres out from where it sleeps, on the side it points away from. It goes there
-                // at its own pace, under the lake, and from there to the place with its head coming up to the way it lay, the island rising with it to the surface.
-                const Vec3 flatRest = normalize(Vec3{restHeading.x, 0.0f, restHeading.z} + Vec3{1e-6f, 0.0f, 0.0f});
-                const Vec3 waypoint = restHead - flatRest * 300.0f + Vec3{0.0f, -260.0f, 0.0f};   // (deep: the turn is made where nothing of it can be seen)
-                if (homePhase == 0 && (length(waypoint - head) < 150.0f || actAt > 90.0f)) homePhase = 1;
-                const float left = length(restHead - head);
-                if (homePhase == 0) {   // still going on with what speed it has, round a wide curve, under the lake: nothing of it is seen
-                    swimInertial(waypoint, 12.0f, 200.0f);
-                } else {   // the last stretch: it comes to the place gently, turning to the way it lay as it comes
-                    spin = {0.0f, 0.0f, 0.0f};
-                    pace = approach(pace, clampf(left * 0.04f, 0.3f, 6.0f), 0.4f, dt);   // (so slow that the island goes to the middle like something drifting)
-                    // (up first, at five metres a second, to the depth it lies at - the island, a hundred and forty metres above the head, comes to the surface and no more -
-                    // and along the lake at its pace: the island is then seen on the water, going slowly to the middle, and nothing of the worm)
-                    const Vec3 flat = Vec3{restHead.x - head.x, 0.0f, restHead.z - head.z};
-                    const float flatLeft = length(flat);
-                    if (flatLeft > 1e-4f) head += flat * (std::min(pace * dt, flatLeft) / flatLeft);
-                    head.y += clampf(restHead.y - head.y, -5.0f * dt, 5.0f * dt);
-                    if (trail.empty() || length(head - trail.front()) > 12.0f) trail.push_front(head), wetSync(), wetAt.push_front(headWetAt);
-                    const float c = clampf(dot(heading, restHeading), -1.0f, 1.0f), ang = std::acos(c);
-                    if (ang > 1e-5f) {
-                        Vec3 axis = cross(heading, restHeading);
-                        axis = length(axis) > 1e-6f ? normalize(axis) : normalize(cross(heading, Vec3{0.0f, 1.0f, 0.0f}) + Vec3{1e-4f, 0, 0});
-                        const float a = std::min(ang, clampf(ang * 0.4f, 0.004f, 0.07f) * dt), ca = std::cos(a), sa = std::sin(a);
-                        heading = normalize(heading * ca + cross(axis, heading) * sa + axis * (dot(axis, heading) * (1.0f - ca)));
+                airUpdate(dt);
+                const Vec3 f = flatRest(), q = finalStart();
+                if (homeStage == 0) {   // up out of the dive: one wide curve from level, at the depth the neck needs, to the head's own pitch at the surface, slower and slower; the path made of time exactly, and the little that the head is off it taken out as it goes
+                    if (finalClock < 0.0f) {   // the curve is begun from where the head is, and the way it goes (not from where it should be: so that nothing of it is taken out later, to bend the neck)
+                        finalClock = 0.0f;
+                        arcYaw = yawOf(heading), arcTheta0 = std::min(pitchOf(heading), seatSlope - 0.05f);
+                        arcOrigin = head;
+                        finalV0 = std::max(pace, 6.0f);
+                        finalT = finalR() * (seatSlope - arcTheta0) / (0.5f * (finalV0 + kRiseEnd));
                     }
-                    crown += (restCrown - crown) * (1.0f - std::exp(-dt / 1.5f));
-                    crown -= heading * dot(crown, heading);
-                    crown = length(crown) > 0.05f ? normalize(crown) : restCrown;
-                    if (length(restHead - head) < 0.02f && std::acos(clampf(dot(heading, restHeading), -1.0f, 1.0f)) < 0.002f) {
-                        head = restHead, heading = restHeading, crown = restCrown, pace = 0.0f;
-                        relaxing = true;
+                    finalClock += dt;
+                    const float u = clampf(finalClock / finalT, 0.0f, 1.0f);
+                    const float s = finalT * (kRiseEnd * u + (finalV0 - kRiseEnd) * (u - u * u * u + 0.5f * u * u * u * u));
+                    const float theta = clampf(arcTheta0 + s / finalR(), arcTheta0, seatSlope);
+                    const Vec3 at = arcOrigin + Vec3{std::sin(arcYaw), 0.0f, -std::cos(arcYaw)} * (finalR() * (std::sin(theta) - std::sin(arcTheta0))) + Vec3{0.0f, finalR() * (std::cos(arcTheta0) - std::cos(theta)), 0.0f};
+                    const Vec3 before = head;
+                    head = at;
+                    vel = (head - before) * (1.0f / dt);
+                    pace = length(vel);
+                    heading = dirOf(arcYaw, theta);
+                    crownUpdate(dt, 0.4f);
+                    yawRate = pitchRate = accel = 0.0f;
+                    if (u >= 1.0f) {   // at the surface: the neck is what the path behind the head is, for as far as it is the curve; that, from here, is fixed to the head (in its own frame), and the body goes on from its end
+                        heading = dirOf(arcYaw, seatSlope);
+                        const float yaw = arcYaw;
+                        const Vec3 right{std::cos(yaw), 0.0f, std::sin(yaw)}, fwd{std::sin(yaw), 0.0f, -std::cos(yaw)};
+                        float along = 0.0f;
+                        std::size_t n = 0;
+                        Vec3 was = head;
+                        while (n < trail.size() && along < finalR() * seatSlope) along += length(trail[n] - was), was = trail[n], ++n;
+                        n = std::max<std::size_t>(n, 2);
+                        neckLoc.clear();
+                        for (std::size_t k = 0; k < n; ++k) {
+                            const Vec3 d = trail[k] - head;
+                            neckLoc.push_back({dot(d, right), d.y, dot(d, fwd)});
+                        }
+                        spine.assign(trail.begin() + static_cast<std::ptrdiff_t>(n), trail.end());
+                        const Vec3 b = trail[n - 1];
+                        Bpos = b, Bhead = dirOf(yaw, 0.0f);
+                        vel = Bhead * pace;
+                        yawRate = pitchRate = accel = 0.0f;
+                        homeStage = 1;
+                        homeTotal = 0.0f, homeV = pace;
+                    }
+                } else if (homeStage <= 2) {   // on the surface, with the head level as it sleeps: the point where the neck ends (and the body goes on from) is what is steered, under the water
+                    const Vec3 crownWas = crown;
+                    head = Bpos, heading = Bhead;
+                    const float yaw0 = yawOf(Bhead);
+                    const Vec3 right0{std::cos(yaw0), 0.0f, std::sin(yaw0)}, fwd0{std::sin(yaw0), 0.0f, -std::cos(yaw0)}, lastN = neckLoc.back();
+                    const Vec3 off = right0 * lastN.x + Vec3{0.0f, lastN.y, 0.0f} + fwd0 * lastN.z;   // (from the head to the neck's end)
+                    if (homeStage == 1) {   // round, as wide as it may, to face the middle, and in; slowing so as to stop a little short of it
+                        const Vec3 tB = restHead + off;
+                        const float dB = std::hypot(tB.x - Bpos.x, tB.z - Bpos.z);
+                        const float err = std::remainder(std::atan2(tB.x - Bpos.x, -(tB.z - Bpos.z)) - yaw0, kTau);
+                        const float yawWant = (err < 0.0f ? -1.0f : 1.0f) * std::min(0.05f, 0.8f * std::sqrt(2.0f * 0.004f * std::abs(err)));
+                        homeV = std::min(homeV + 1.0f * dt, kTraverse);
+                        const float vWant = std::min(homeV, 0.4f + std::sqrt(2.0f * 0.4f * std::max(dB - 60.0f, 0.0f)));   // (slowing as a steady brake would)
+                        yawSlew = 0.004f;
+                        flyStep(yawWant, 0.6f * (0.0f - pitchOf(heading)), vWant, 1.0f, dt);
+                        yawSlew = 0.0f;
+                        const float dy = clampf(tB.y - head.y, -1.5f * dt, 1.5f * dt);   // (the little it is too high or low: the whole of it lifted, slowly, so that no part of the body bends)
+                        head.y += dy;
+                        for (Vec3& p : spine) p.y += dy;
+                        if ((dB < 160.0f && pace < 1.5f) || actAt > 1500.0f) {   // close enough, and slow: from here it only drifts, sideways, to the middle, as it is (it sleeps facing the way it came)
+                            homeStage = 2, settleClock = 0.0f, settleV = vel;
+                            const float turn = std::remainder(yawOf(Bhead) - yawOf(restHeading), kTau), c = std::cos(turn), s = std::sin(turn);
+                            restHeading = normalize(Vec3{restHeading.x * c - restHeading.z * s, restHeading.y, restHeading.z * c + restHeading.x * s});
+                            restCrown = normalize(Vec3{restCrown.x * c - restCrown.z * s, restCrown.y, restCrown.z * c + restCrown.x * s});
+                        }
+                    } else {   // the drift: the whole of it taken to the middle together, with no hurry and no step in its speed
+                        settleClock += dt;
+                        const float w = 0.08f;
+                        settleV += ((restHead - (Bpos - off)) * (w * w) - settleV * (2.0f * w)) * dt;
+                        const Vec3 shift = settleV * dt;
+                        for (Vec3& p : spine) p += shift;
+                        head = Bpos + shift;
+                        vel = settleV, pace = length(vel);
+                        if ((length(restHead - (head - off)) < 0.01f && length(settleV) < 0.004f) || settleClock > 240.0f) homeStage = 3;
+                    }
+                    Bpos = head, Bhead = heading;
+                    if (spine.empty() || length(Bpos - spine.front()) > 12.0f) spine.push_front(Bpos);
+                    const std::size_t most = static_cast<std::size_t>(beast.length * kWormScale / 12.0f) + 24;
+                    while (spine.size() + neckLoc.size() > most) spine.pop_back();
+                    crown = crownWas;
+                    const float yaw = yawOf(Bhead);
+                    const Vec3 right{std::cos(yaw), 0.0f, std::sin(yaw)}, fwd{std::sin(yaw), 0.0f, -std::cos(yaw)}, last = neckLoc.back();
+                    head = Bpos - (right * last.x + Vec3{0.0f, last.y, 0.0f} + fwd * last.z);
+                    heading = dirOf(yaw, seatSlope);
+                    crownUpdate(dt, 0.4f);
+                } else {   // arrived: all is as it lay, the body hanging as it does
+                    pace = 0.0f, vel = {0.0f, 0.0f, 0.0f};
+                    if (true) {
+                        head = restHead, heading = restHeading, crown = restCrown;
+                        {
+                            const std::vector<Vec3> hang = trailTarget();
+                            while (trail.size() > hang.size()) trail.pop_back();
+                            for (std::size_t i = trail.size(); i < hang.size(); ++i) trail.push_back(hang[i]);
+                            relaxDir.assign(trail.size(), Vec3{0.0f, -1.0f, 0.0f}), relaxTo.assign(trail.size(), Vec3{0.0f, -1.0f, 0.0f}), relaxLen.assign(trail.size(), 12.0f);
+                            Vec3 was = head, wasHang = head;
+                            for (std::size_t i = 0; i < trail.size(); ++i) {
+                                relaxLen[i] = std::max(length(trail[i] - was), 1e-3f);
+                                relaxDir[i] = (trail[i] - was) * (1.0f / relaxLen[i]);
+                                relaxTo[i] = normalize(hang[i] - wasHang + Vec3{1e-7f, 0.0f, 0.0f});
+                                was = trail[i], wasHang = hang[i];
+                            }
+                        }
+                        wetSync();
+                        relaxing = true, relaxT = 0.0f;
                         go(Act::Peace);
-                        coolDown = rng.range(110.0f, 170.0f);   // a couple of minutes' rest before the next
-                        homePhase = 0;
+                        coolDown = 120.0f;   // two minutes' rest before it can be woken again
+                        homeStage = 0, settleClock = 0.0f;
                     }
                 }
-                if (actAt > 300.0f) go(Act::Peace), coolDown = 120.0f, homePhase = 0;   // (lost: it lies down where it is)
+                if (homeStage >= 1 && act == Act::Home) {   // (the body, as the neck and what the neck's end has gone through)
+                    const float yaw = yawOf(heading);
+                    const Vec3 right{std::cos(yaw), 0.0f, std::sin(yaw)}, fwd{std::sin(yaw), 0.0f, -std::cos(yaw)};
+                    trail.clear();
+                    for (const Vec3& n : neckLoc) trail.push_back(head + right * n.x + Vec3{0.0f, n.y, 0.0f} + fwd * n.z);
+                    for (const Vec3& p : spine) trail.push_back(p);
+                    wetSync();
+                }
                 break;
             }
-            case Act::Peace:   // lying still: what speed is left runs out
-                swim(head + heading * 100.0f, 0.0f, 400.0f);
+            case Act::Peace:   // lying still
+                pace = 0.0f, vel = {0.0f, 0.0f, 0.0f};
                 break;
         }
-        if (act == Act::Home) {   // the body goes down into the water behind the head, slowly: none of it is left near the surface
-            float along = 0.0f;
-            Vec3 was = head;
-            for (Vec3& t : trail) {
-                along += length(t - was), was = t;
-                const float under = head.y - 14.0f - 0.9f * along;   // (a steep way down from the head)
-                if (t.y > under) t.y = std::max(under, t.y - 7.0f * dt);
+        if (act != Act::Peace && !(act == Act::Home && homeStage >= 1)) leaveTrail();
+        if (act == Act::Peace && relaxing) {   // asleep again: the body sinks into its hang, the whole of it turning as one from the way it lay to the way it hangs (every part of it keeps its length, and turns no tighter than it did or than it will)
+            relaxT += dt;
+            const float u = clampf(relaxT / 110.0f, 0.0f, 1.0f), a = u * u * (3.0f - 2.0f * u);
+            Vec3 at = head;
+            for (std::size_t i = 0; i < trail.size() && i < relaxDir.size(); ++i) {
+                const Vec3 d = relaxDir[i] + (relaxTo[i] - relaxDir[i]) * a;
+                at = at + normalize(d + Vec3{1e-7f, 0.0f, 0.0f}) * (relaxLen[i] + (12.0f - relaxLen[i]) * a);
+                trail[i] = at;
             }
-        }
-        if (act == Act::Peace && relaxing) {   // asleep again: the body settles into the hang it had, point by point, no faster than it could move
-            const std::vector<Vec3> want = trailTarget();
-            while (trail.size() > want.size()) trail.pop_back();
-            float most = 0.0f;
-            for (std::size_t k = 0; k < trail.size(); ++k) {
-                const Vec3 d = want[k] - trail[k];
-                const float dist = length(d);
-                most = std::max(most, dist);
-                trail[k] = dist <= 20.0f * dt ? want[k] : trail[k] + d * (20.0f * dt / dist);
-            }
-            for (std::size_t k = trail.size(); k < want.size(); ++k) trail.push_back(want[k]);
-            if (most < 0.01f) relaxing = false;
+            if (u >= 1.0f) relaxing = false;
         } else if (act != Act::Peace) relaxing = false;
         wetUpdate();
         ride(dt);
+        // Where it goes through the lake: a ring goes out of the place it came out, and of the place it goes in, as often as the lake can show them
+        if (act != Act::Peace && wasAboveNow != wasAbove) {
+            wasAbove = wasAboveNow;
+            (wasAbove ? exitAt : entryAt) = Vec3{head.x, 0.0f, head.z};
+            if (!wasAbove) entryTime = time;
+            ring(wasAbove ? exitAt : entryAt, 1.0f);
+        }
         // The lake: lashed while it moves; once it lies still, two minutes to glass again.
-        if (moving()) stir = approach(stir, act == Act::Home ? 0.75f : 1.0f, act == Act::Home ? 8.0f : 2.0f, dt);
+        if (moving()) stir = approach(stir, act == Act::Home ? (homeStage >= 1 ? 0.25f : 0.75f) : 1.0f, act == Act::Home ? 8.0f : 2.0f, dt);
         else stir = std::max(0.0f, stir - dt * 0.75f / 120.0f);
         waveClock -= dt;
         if (moving() && waveClock <= 0.0f) {
-            waveClock = 3.5f;
-            ring(isleAt, act == Act::Home ? 0.45f : act == Act::Stir ? 0.3f : 1.0f);
+            waveClock = 4.0f;
+            // (from where the body is going through the lake: out of the place it came out while it comes out, into the place it went in while it goes in, and then from the head)
+            const bool in = time - entryTime < 30.0f;
+            ring(head.y > surfY() + 20.0f || (!in && !wasAbove && act == Act::Rise) ? exitAt : in ? entryAt : Vec3{head.x, 0.0f, head.z}, act == Act::Home ? (homeStage >= 1 ? 0.12f : 0.4f) : act == Act::Stir ? 0.3f : 0.9f);
         }
-        shake = approach(shake, act == Act::Strike || act == Act::Drag ? 0.25f : 0.0f, 0.9f, dt);
+        shake = approach(shake, 0.0f, 1.5f, dt);
         if (act == Act::Peace) lureCarried = false;
     }
 
     void advance(float dt) {
         time += dt;
+        clockStep(dt);
         if (frozen) ride(dt);
         else encounter(dt);
         for (Vec4& h : hits) h = {0, 0, 0, 0};
@@ -983,7 +1222,6 @@ struct Scene {
 
     // The player: flown, and kept out of everything solid.
     void fly(Vec3 wish, bool fast, float dt) {
-        if (act == Act::Drag) return;
         const float v = player.speed * (fast ? 6.0f : 1.0f);
         const Vec3 move = length(wish) > 0.0f ? normalize(wish) * (v * dt) : Vec3{};
         const int n = std::max(1, static_cast<int>(length(move) / 1.2f) + 1);
@@ -1080,14 +1318,14 @@ std::vector<DuckVertex> duckMesh() {
 }
 
 struct Renderer {
-    GLuint box = 0, boxFar = 0, boxDepth = 0, flora = 0, water = 0, spray = 0, steam = 0, beast = 0, sky = 0, shaft = 0, blur = 0, final_ = 0;
+    GLuint box = 0, boxFar = 0, boxDepth = 0, flora = 0, water = 0, spray = 0, steam = 0, beast = 0, sky = 0, shaft = 0, cloud = 0, blur = 0, final_ = 0;
     GLuint duckProg = 0, duckVao = 0, duckVbo = 0;
     GLsizei duckCount = 0;
     GLuint cube = 0, cubeHalf = 0, none = 0, floraVao = 0, floraVbo = 0, flyVao = 0, flyVbo = 0, sprayVao = 0, sprayVbo = 0;
     GLsizei floraCount = 0;
     gfx::Mesh sea, wormMesh;
     std::vector<float> seaRing;   // the radius of each ring of the sea
-    Target scene, resolved, refl, shafts, q1, q2, e1, e2;
+    Target scene, resolved, refl, shafts, clouds, q1, q2, e1, e2;
     Multisample ms = nullptr;
     int width = 0, height = 0;
     std::size_t drawn = 0;
@@ -1168,10 +1406,11 @@ struct Renderer {
         const std::string screen = head + kScreenVert;
         sky = program(screen, head + common + kSkyFrag, "sky");
         shaft = program(screen, head + common + kShaftFrag, "shafts");
+        cloud = program(screen, head + common + kCloudFrag, "clouds");
         blur = program(screen, head + kBlurFrag, "blur");
         final_ = program(screen, head + kFinalFrag, "final");
         ms = reinterpret_cast<Multisample>(SDL_GL_GetProcAddress("glRenderbufferStorageMultisample"));
-        if (!box || !flora || !water || !spray || !steam || !duckProg || !beast || !sky || !shaft || !blur || !final_ || !ms) return false;
+        if (!box || !flora || !water || !spray || !steam || !duckProg || !beast || !sky || !shaft || !cloud || !blur || !final_ || !ms) return false;
         glGenVertexArrays(1, &none);
         if (!bakeSkins(head)) return false;
         {   // the duck
@@ -1214,7 +1453,7 @@ struct Renderer {
         std::vector<std::uint32_t> index;
         constexpr int kRound = 480;
         int rings = 0;
-        for (float r = 0.0f; r < 70000.0f; r = r < 60.0f ? r + 2.5f : r * 1.022f, ++rings) {
+        for (float r = 0.0f; r < 70000.0f; r = r < 60.0f ? r + 2.5f : r * 1.012f, ++rings) {
             seaRing.push_back(r);
             for (int i = 0; i < kRound; ++i) at.push_back({r * std::cos(kTau * static_cast<float>(i) / kRound), r * std::sin(kTau * static_cast<float>(i) / kRound)});
         }
@@ -1389,7 +1628,7 @@ struct Renderer {
 
     void size(int w, int h) {
         if (w == width && h == height) return;
-        for (Target* t : {&scene, &resolved, &refl, &shafts, &q1, &q2, &e1, &e2}) {
+        for (Target* t : {&scene, &resolved, &refl, &shafts, &clouds, &q1, &q2, &e1, &e2}) {
             if (t->fbo) glDeleteFramebuffers(1, &t->fbo);
             if (t->tex) glDeleteTextures(1, &t->tex);
             if (t->depthTex) glDeleteTextures(1, &t->depthTex);
@@ -1403,6 +1642,7 @@ struct Renderer {
         resolved = target(w, h, true, 1, ms);
         refl = target(w / 2, h / 2, true, 1, ms);
         shafts = target(w / 2, h / 2, false, 1, ms);
+        clouds = target(w / 2, h / 2, false, 1, ms);
         q1 = target(w / 4, h / 4, false, 1, ms);
         q2 = target(w / 4, h / 4, false, 1, ms);
         e1 = target(w / 12, h / 12, false, 1, ms);
@@ -1414,16 +1654,24 @@ struct Renderer {
         auto loc = [&](const char* n) { return glGetUniformLocation(p, n); };
         glUniformMatrix4fv(loc("uViewProj"), 1, GL_FALSE, vp.m);
         glUniform3f(loc("uEye"), eye.x, eye.y, eye.z);
-        glUniform3f(loc("uSun"), capital::kSun.x, capital::kSun.y, capital::kSun.z);
+        glUniform3f(loc("uSun"), s.lightDir.x, s.lightDir.y, s.lightDir.z);   // (the light that is up: the sun, or the moon: the columns through the holes are its)
+        glUniform3f(loc("uSunDir"), s.sunDir.x, s.sunDir.y, s.sunDir.z);
+        glUniform3f(loc("uMoonDir"), s.moonDir.x, s.moonDir.y, s.moonDir.z);
+        glUniform3f(loc("uLightCol"), s.lightCol.x, s.lightCol.y, s.lightCol.z);
+        glUniform1f(loc("uNight"), s.night);
+        glUniform1f(loc("uTwilight"), s.twilight);
+        glUniform1f(loc("uHourAngle"), s.hourAngle);
+        glUniform1f(loc("uSkyClock"), s.skyClock);
         glUniform1f(loc("uTime"), s.time);
         glUniform1f(loc("uFcoef"), 1.0f / std::log2(far_ + 1.0f));
-        Vec4 b[9], u[9];
+        Vec4 b[9], u[9], sh[9];
         int n = 0;
         for (const capital::Breach& k : s.ship.breaches)
-            if (k.open && n < 9) b[n] = {k.dir, k.angle}, u[n] = {k.u, k.turn}, ++n;
+            if (k.open && n < 9) b[n] = {k.dir, k.angle}, u[n] = {k.u, k.turn}, sh[n] = {k.elong, k.a1, k.a2, k.f1}, ++n;
         glUniform1i(loc("uBreaches"), n);
         glUniform4fv(loc("uBreach"), n, &b[0].x);
         glUniform4fv(loc("uBreachU"), n, &u[0].x);
+        glUniform4fv(loc("uBreachS"), n, &sh[0].x);
         glUniform1f(loc("uDisturb"), s.disturb);
         glUniform4fv(loc("uHit"), 8, &s.hits[0].x);
         glUniform4fv(loc("uShade"), 16, &s.shade[0].x);
@@ -1491,8 +1739,7 @@ struct Renderer {
             distant.clear();
             // How far the air lets anything be seen from here (as through() in the shaders has it): past the distance at which the brightest wall is
             // less than half a step of the screen's 256 (1/512 of itself), nothing of it can be seen, and it is not sent.
-            const float eyeR = length(eye), within = 1.0f - smoothstep(4960.0f, 5030.0f, eyeR), deepK = within * smoothstep(4420.0f, 4560.0f, eyeR);
-            const float reachAir = (34000.0f + (19000.0f - 34000.0f) * within) * (1.0f - deepK) + 900.0f * deepK, seenTo = reachAir * std::log(512.0f);
+            const float reachAir = 34000.0f, seenTo = reachAir * std::log(512.0f);
             markPass("works: before");
             for (capital::Region& r : s.ship.regions) {
                 if (r.dirty) refreshWorks(r);
@@ -1691,6 +1938,7 @@ struct Renderer {
             glDepthMask(GL_FALSE);
             glDisable(GL_DEPTH_TEST);
             common(sky, s, vp, eye, 1.0f, far_);
+            glUniform1f(glGetUniformLocation(sky, "uPixelAngle"), 2.0f * tanY / static_cast<float>(std::max(h, 1)));
             rays(sky, rx, Vec3{ry.x, ry.y, ry.z}, rz);
             glBindVertexArray(none);
             glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -1708,6 +1956,7 @@ struct Renderer {
         if (s.studio) glClearColor(0.20f, 0.23f, 0.27f, 1.0f), glClear(GL_COLOR_BUFFER_BIT);
         else {
             common(sky, s, vp, eye, 0.0f, far_);
+            glUniform1f(glGetUniformLocation(sky, "uPixelAngle"), 2.0f * tanY / static_cast<float>(std::max(h, 1)));
             rays(sky, rx, ry, rz);
             glBindVertexArray(none);
             glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -1773,6 +2022,12 @@ struct Renderer {
         bind(shaft, "uDepth", 0, resolved.depthTex);
         full(shaft, shafts);
         mark("shafts");
+        // the storm
+        common(cloud, s, vp, eye, 0.0f, far_);
+        rays(cloud, rx, ry, rz);
+        bind(cloud, "uDepth", 0, resolved.depthTex);
+        full(cloud, clouds);
+        mark("clouds");
         // the glow
         auto soft = [&](GLuint from, const Target& to, float sx, float sy, float threshold) {
             glUseProgram(blur);
@@ -1794,10 +2049,14 @@ struct Renderer {
         glUniform1f(glGetUniformLocation(final_, "uFade"), fade);
         bind(final_, "uScene", 0, resolved.tex);
         bind(final_, "uShafts", 1, shafts.tex);
+        bind(final_, "uClouds", 4, clouds.tex);
+        bind(final_, "uSceneDepth", 5, resolved.depthTex);
+        glUniform2f(glGetUniformLocation(final_, "uFullSize"), static_cast<float>(w), static_cast<float>(h));
+        glUniform2f(glGetUniformLocation(final_, "uCloudSize"), static_cast<float>(clouds.w), static_cast<float>(clouds.h));
         bind(final_, "uBloom", 2, q1.tex);
         bind(final_, "uBloom2", 3, e1.tex);
         glUniform2f(glGetUniformLocation(final_, "uShaftStep"), 1.3f / static_cast<float>(shafts.w), 1.3f / static_cast<float>(shafts.h));
-        glUniform1f(glGetUniformLocation(final_, "uExposure"), s.studio ? 0.7f : within ? 1.15f : 1.10f);
+        glUniform1f(glGetUniformLocation(final_, "uExposure"), s.studio ? 0.7f : 1.10f * (1.0f + 0.6f * s.night));
         glUniform1f(glGetUniformLocation(final_, "uRed"), std::max(s.red, 0.0f));
         glUniform1f(glGetUniformLocation(final_, "uDark"), 0.0f);
         glBindVertexArray(none);
@@ -2160,7 +2419,7 @@ struct World::Impl {
     }
     // While the worm is up the camera is nobody's own: it cuts to where the worm is seen whole, standing off at the side, and cuts back when the worm is gone.
     void wormView(Pose& p, float dt) {
-        const bool active = s.act != Act::Peace && mode != Mode::Free;
+        const bool active = s.act != Act::Peace && mode != Mode::Free && !(s.act == Act::Home && s.homeStage >= 1 && std::hypot(s.isleAt.x - s.restHead.x, s.isleAt.z - s.restHead.z) > 450.0f);   // (the long slow way home is not looked at: the film goes on; the camera comes back when the island is near the middle)
         if (active != wormCam) {
             wormCam = active;
             ease = std::min(ease, 0.25f);   // (a cut, dipped through the dark)
@@ -2170,8 +2429,8 @@ struct World::Impl {
                 Vec3 side = cross(s.heading, Vec3{0.0f, 1.0f, 0.0f});
                 side.y = 0.0f;
                 side = length(side) > 0.05f ? normalize(side) : Vec3{1.0f, 0.0f, 0.0f};
-                wormSide = length(wormLook + side * 260.0f) < length(wormLook - side * 260.0f) ? 1.0f : -1.0f;   // (the side nearer the middle of the lake: room to stand in)
-                wormAt = wormLook + side * (260.0f * wormSide) + Vec3{0.0f, 50.0f, 0.0f};
+                wormSide = length(wormLook + side * 520.0f) < length(wormLook - side * 520.0f) ? 1.0f : -1.0f;   // (the side nearer the middle of the lake: room to stand in)
+                wormAt = wormLook + side * (520.0f * wormSide) + Vec3{0.0f, 40.0f, 0.0f};
             } else camStarted = false;
         }
         if (wormCam) {
@@ -2180,13 +2439,14 @@ struct World::Impl {
             Vec3 side = cross(s.heading, Vec3{0.0f, 1.0f, 0.0f});
             side.y = 0.0f;
             side = length(side) > 0.05f ? normalize(side) : Vec3{1.0f, 0.0f, 0.0f};
-            Vec3 want = focus + side * (260.0f * wormSide) + Vec3{0.0f, 45.0f + 0.35f * focus.y, 0.0f};
+            const float stand = s.act == Act::Home ? 240.0f : 520.0f;   // (near, when it is the island coming up that is looked at)
+            Vec3 want = focus + side * (stand * wormSide) + Vec3{0.0f, 25.0f + 0.12f * focus.y, 0.0f};
             const float out = std::hypot(want.x, want.z);
             if (out > 4200.0f) want.x *= 4200.0f / out, want.z *= 4200.0f / out;
-            wormAt += (want - wormAt) * (1.0f - std::exp(-dt * 0.45f));
-            wormLook += (focus - wormLook) * (1.0f - std::exp(-dt * 1.6f));
+            wormAt += (want - wormAt) * (1.0f - std::exp(-dt * 0.8f));
+            wormLook += (focus - wormLook) * (1.0f - std::exp(-dt * 2.0f));
             wormAt.y = std::max(wormAt.y, 40.0f);
-            p = lookFrom(wormAt, wormLook, 54.0f, true);
+            p = lookFrom(wormAt, wormLook, 58.0f, true);
         }
     }
     // the third person camera behind the duck: the sea may toss the duck, the camera is steadied, and never goes under the surface
@@ -2201,6 +2461,7 @@ struct World::Impl {
         camLevel += (d.pos.y - camLevel) * (1.0f - std::exp(-dt * 0.8f));   // (about two seconds to follow the heave: the waves go by under the camera)
         followSpeed += (std::abs(d.speed) - followSpeed) * (1.0f - std::exp(-dt * 1.0f));
         if (const char* e = std::getenv("MC_PITCH")) orbitPitch = static_cast<float>(std::atof(e));   // (development: a view from above)
+        if (const char* e = std::getenv("MC_CHASEFAR")) chaseFar = clampf(static_cast<float>(std::atof(e)), 1.0f, 40.0f);   // (development: the wheel's zoom, as the player has it)
         const float dist = (0.95f + followSpeed * 0.045f) * chaseFar, lift = 0.16f + dist * (0.24f + orbitPitch);
         const Vec3 base{d.pos.x, 0.0f, d.pos.z};
         Vec3 at = base - Vec3{std::sin(camYaw + orbitYaw), 0.0f, -std::cos(camYaw + orbitYaw)} * dist;
@@ -2305,6 +2566,91 @@ void World::fly(Vec3 at, float yawDegrees, float pitchDegrees) {
     p_->s.player.at = at, p_->s.player.yaw = yawDegrees * kDegree, p_->s.player.pitch = pitchDegrees * kDegree;
 }
 void World::wake() { p_->s.trigger(true); }
+// (development) The whole attack with no picture: the worm woken at once, the duck (the prey) at `lx, lz`, run `seconds` of the scene's own time. A line a second goes to the log and
+// the head's path to `path`; at the end the numbers that matter: the tightest turn of the head, how much it speeds up and slows down, how quickly that changes, the tightest bend of the body,
+// the nearest two parts of the body that are not neighbours, the fastest any part of it moves, and how level the island is when it is done.
+void World::simulateWorm(const char* path, float seconds, float lx, float lz) {
+    Scene& s = p_->s;
+    FILE* f = path && *path ? std::fopen(path, "w") : nullptr;
+    s.lureOn = true, s.lure = {lx, 0.1f, lz};
+    s.trigger(true);
+    const float dt = 1.0f / 30.0f;
+    Vec3 pv = s.head, ph = s.heading;
+    float pa = 0.0f, pacePrev = s.pace;
+    double minR[6] = {1e9, 1e9, 1e9, 1e9, 1e9, 1e9}, maxA[6] = {}, maxJ[6] = {}, maxTurn[6] = {}, maxStep = 0.0, minBend = 1e9, minApart = 1e9, maxSpine = 0.0, maxHead = 0.0;
+    double spineWhenBend = 0.0, spineWhenApart = 0.0, spineWhenFast = 0.0, maxApex = -1e9, restErr = 0.0;
+    Vec3 prevSpine[worm::kSpinePoints];
+    std::deque<Vec3> hist;
+    bool haveSpine = false;
+    int lastAct = -1, steps = static_cast<int>(seconds / dt);
+    for (int n = 0; n < steps; ++n) {
+        s.advance(dt);
+        const int a = static_cast<int>(s.act);
+        if (a != lastAct) {
+            logMessage("sim %.1f s: act %d head %.0f %.0f %.0f pace %.1f pitch %.1f yaw %.1f", static_cast<double>(s.time), a, static_cast<double>(s.head.x), static_cast<double>(s.head.y), static_cast<double>(s.head.z), static_cast<double>(s.pace),
+                       static_cast<double>(Scene::pitchOf(s.heading) / kDegree), static_cast<double>(Scene::yawOf(s.heading) / kDegree));
+            lastAct = a;
+        }
+        const Vec3 v = (s.head - pv) * (1.0f / dt);
+        const float acc = (length(v) - pacePrev) / dt, jerk = (acc - pa) / dt;
+        const float turn = std::acos(clampf(dot(normalize(s.heading), normalize(ph)), -1.0f, 1.0f)) / dt;   // rad/s
+        const float speed = length(v);
+        hist.push_back(s.head);
+        if (hist.size() > 61) hist.pop_front();
+        float radius = 1e9f;   // (the circle through where the head was two seconds ago, one second ago and now)
+        if (hist.size() == 61) {
+            const Vec3 A = hist[0], B = hist[30], C = hist[60];
+            const float ar = length(cross(B - A, C - A)) * 0.5f;
+            if (ar > 1e-3f) radius = length(B - A) * length(C - B) * length(A - C) / (4.0f * ar);
+        }
+        const double step = length(s.head - pv);
+        if (n > 0 && s.act != Act::Peace) {
+            const std::size_t k = static_cast<std::size_t>(a);
+            if (speed > 8.0f) minR[k] = std::min<double>(minR[k], radius);
+            if (speed > 8.0f && radius < 5.0f * s.headDia() && k >= 4 && std::getenv("MC_SIMTIGHT")) logMessage("sim tight %.2f s: act %d radius %.0f speed %.1f", static_cast<double>(s.time), a, static_cast<double>(radius), static_cast<double>(speed));
+            maxA[k] = std::max<double>(maxA[k], std::abs(acc)), maxJ[k] = std::max<double>(maxJ[k], std::abs(jerk)), maxTurn[k] = std::max<double>(maxTurn[k], turn);
+            maxStep = std::max<double>(maxStep, step), maxHead = std::max<double>(maxHead, s.head.y), maxApex = std::max<double>(maxApex, s.head.y);
+        }
+        pv = s.head, ph = s.heading, pa = acc, pacePrev = speed;
+        if (n % 3 == 0) {   // the body
+            const worm::Pose p = s.pose();
+            Vec3 sp[worm::kSpinePoints];
+            for (int i = 0; i < worm::kSpinePoints; ++i) sp[i] = Vec3{p.point[i].x, p.point[i].y, p.point[i].z} * kWormScale;
+            if (haveSpine)
+                for (int i = 0; i < worm::kSpinePoints; ++i) {
+                    const double m = length(sp[i] - prevSpine[i]) / (3.0 * dt);
+                    if (m > maxSpine) maxSpine = m, spineWhenFast = s.time;
+                }
+            for (int i = 0; i < worm::kSpinePoints; ++i) prevSpine[i] = sp[i];
+            haveSpine = true;
+            for (int i = 0; i + 16 < worm::kSpinePoints; i += 2) {   // the bend: the circle through three points of the body, 87 m apart
+                const Vec3 A = sp[i], B = sp[i + 8], C = sp[i + 16];
+                const float ab = length(B - A), bc = length(C - B), ca = length(A - C), ar = length(cross(B - A, C - A)) * 0.5f;
+                if (ar > 1e-3f) {
+                    const double R = ab * bc * ca / (4.0 * ar);
+                    if (R < minBend) minBend = R, spineWhenBend = s.time;
+                }
+            }
+            for (int i = 0; i < worm::kSpinePoints; i += 3)
+                for (int j = i + 70; j < worm::kSpinePoints; j += 3) {   // (70 steps is 380 m along the body)
+                    const double d = length(sp[i] - sp[j]);
+                    if (d < minApart) minApart = d, spineWhenApart = s.time;
+                }
+            if (f) std::fprintf(f, "%.2f,%d,%.1f,%.1f,%.1f,%.2f,%.2f,%.2f,%.3f,%.3f\n", static_cast<double>(s.time), a, static_cast<double>(s.head.x), static_cast<double>(s.head.y), static_cast<double>(s.head.z), static_cast<double>(speed),
+                                static_cast<double>(Scene::yawOf(s.heading) / kDegree), static_cast<double>(Scene::pitchOf(s.heading) / kDegree), static_cast<double>(acc), static_cast<double>(radius > 1e8f ? 0.0f : radius));
+        }
+        if (n % 150 == 0) logMessage("sim t %.0f act %d head %.0f %.0f %.0f pace %.1f isle %.1f", static_cast<double>(s.time), a, static_cast<double>(s.head.x), static_cast<double>(s.head.y), static_cast<double>(s.head.z), static_cast<double>(s.pace), static_cast<double>(s.isleAt.y));
+    }
+    restErr = length(s.head - s.restHead);
+    const double tilt = std::acos(clampf(s.isleY.y, -1.0f, 1.0f)) / kDegree;
+    logMessage("sim done: act %d, head %.3f m from where it sleeps, island %.2f deg off level, island foot %.2f m, cooldown %.0f s", static_cast<int>(s.act), restErr, tilt, static_cast<double>(s.isleAt.y), static_cast<double>(s.coolDown));
+    static const char* names[6] = {"peace", "stir", "rise", "strike", "drag", "home"};
+    for (int k = 1; k < 6; ++k)
+        logMessage("sim %-6s tightest turn %.0f m (%.1f head widths), most turn rate %.3f rad/s, accel up to %.1f m/s2, jerk up to %.1f m/s3", names[k], minR[k], minR[k] / s.headDia(), maxTurn[k], maxA[k], maxJ[k]);
+    logMessage("sim head: highest %.0f m, largest step %.2f m a tick; body: tightest bend %.0f m (%.1f head widths) at %.1f s, nearest non-neighbours %.0f m (head %.0f m wide) at %.1f s, fastest part %.1f m/s at %.1f s",
+               maxApex, maxStep, minBend, minBend / s.headDia(), spineWhenBend, minApart, static_cast<double>(s.headDia()), spineWhenApart, maxSpine, spineWhenFast);
+    if (f) std::fclose(f);
+}
 void World::showcase(float jaw) {   // (development) the worm lying straight in the air, head to -z, jaws as asked, still
     Scene& s = p_->s;
     s.frozen = true;
@@ -2374,6 +2720,8 @@ void World::putDuck(float x, float z, float heading) {
 }
 float World::speed() const { return p_->mode == Mode::Duck ? p_->duck.speed : length(p_->go); }
 void World::slower() { p_->flySpeed = clampf(p_->flySpeed / 1.5f, 10.0f, 2500.0f); }
+void World::nextTwoHours() { p_->s.nextTwoHours(); }
+void World::setHour(float hour) { p_->s.hour = p_->s.hourFrom = p_->s.hourGoal = hour, p_->s.hourT = 1.0f, p_->s.celestial(); }
 void World::faster() { p_->flySpeed = clampf(p_->flySpeed * 1.5f, 10.0f, 2500.0f); }
 void World::log() const {
     const Impl& m = *p_;

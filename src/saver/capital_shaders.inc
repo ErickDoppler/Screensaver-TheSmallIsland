@@ -4,8 +4,10 @@ const char* kCommon = R"(
 uniform mat4 uViewProj;
 uniform vec3 uEye, uSun;
 uniform float uTime, uFcoef;
-uniform vec4 uBreach[9], uBreachU[9];   // the way of each hole and its half angle; a way across it, and how its edge is turned
+uniform vec4 uBreach[9], uBreachU[9], uBreachS[9];   // the way of each hole and its half angle; a way across it, and how its edge is turned
 uniform int uBreaches;
+uniform vec3 uSunDir, uMoonDir, uLightCol;   // the sun, the moon, and the light that is up (uSun is its way): the sun's or the moon's colour
+uniform float uNight, uTwilight, uHourAngle, uSkyClock;
 uniform float uDisturb;                 // the lake, when something moves under it
 uniform vec4 uHit[8];                   // where the worm goes through it: x, z, its breadth there, how hard
 uniform vec4 uShade[16];                // what of it lies just under: x, z, its breadth, how dark
@@ -56,18 +58,21 @@ float sunLit(vec3 p) {
         float cs = dot(q, uBreach[i].xyz), a = uBreach[i].w;
         if (cs < cos(a * 1.45)) continue;
         vec3 u = uBreachU[i].xyz, v = cross(uBreach[i].xyz, u);
-        float phi = atan(dot(q, v), dot(q, u)), turn = uBreachU[i].w, edge = a * (1.0 + 0.22 * sin(5.0 * phi + turn) + 0.14 * sin(11.0 * phi + 2.0 * turn));
+        float phi = atan(dot(q, v), dot(q, u)), turn = uBreachU[i].w, edge = a * (1.0 + uBreachS[i].x * cos(2.0 * (phi - turn)) + uBreachS[i].y * sin(uBreachS[i].w * phi + turn) + uBreachS[i].z * sin((2.0 * uBreachS[i].w + 1.0) * phi + 2.0 * turn));
         lit = max(lit, 1.0 - smoothstep(edge - 0.004, edge + 0.004, acos(clamp(cs, -1.0, 1.0))));
     }
     return lit;
 }
 vec3 sky(vec3 d) {
+    // clear by day, and over the storm no cloud and no haze band; at dusk a warm glow on the horizon where the sun goes; at night the dark
     float up = clamp(d.y, 0.0, 1.0);
-    vec3 c = mix(vec3(0.115, 0.130, 0.145), vec3(0.030, 0.036, 0.048), pow(up, 0.45));
-    vec2 q = d.xz / max(d.y + 0.14, 0.06);
-    float cloud = fbm(q * 1.3 + uTime * 0.004) * 0.7 + 0.3 * fbm(q * 4.6 - uTime * 0.006);
-    c *= mix(1.0, 0.28 + 1.55 * cloud, smoothstep(0.0, 0.18, d.y));
-    c += vec3(0.55, 0.50, 0.42) * pow(max(dot(d, uSun), 0.0), 24.0) * (0.4 + cloud);
+    vec3 day = mix(vec3(0.080, 0.105, 0.150), vec3(0.016, 0.036, 0.105), pow(up, 0.55));
+    float sd = max(dot(d, uSunDir), 0.0);
+    day += vec3(0.55, 0.50, 0.42) * pow(sd, 60.0) * 0.5;
+    vec3 dark = mix(vec3(0.0040, 0.0070, 0.0160), vec3(0.0006, 0.0013, 0.0060), pow(up, 0.5));
+    dark += vec3(0.020, 0.028, 0.050) * pow(max(dot(d, uMoonDir), 0.0), 24.0) * step(-0.02, uMoonDir.y);   // (the moon's glow)
+    vec3 c = mix(day, dark, uNight);
+    c += vec3(0.60, 0.24, 0.08) * uTwilight * pow(1.0 - up, 3.0) * (0.25 + 0.75 * pow(sd, 2.0)) * 0.45;   // (dusk and dawn)
     return c;
 }
 )";
@@ -121,6 +126,8 @@ vec3 lightIt(vec3 world, vec3 n, vec3 albedo, float rough, float metal, vec3 glo
         sunC = vec3(1.55, 1.42, 1.18);
         sunK = sunLit(world + n * 2.0);
     }
+    amb *= mix(vec3(1.0), vec3(0.14, 0.18, 0.34), uNight);   // (what the sky gives at night)
+    sunC *= uLightCol;                                         // (the sun's, or the moon's, or none: the light that is up)
     vec3 c = albedo * (1.0 - 0.5 * metal) * (amb * 1.5 + sunC * sunK * max(dot(n, uSun), 0.0));
     float spec = mix(60.0, 6.0, rough);
     c += sunC * sunK * pow(max(dot(n, normalize(uSun + v)), 0.0), spec) * mix(0.25, 0.02, rough) * (0.4 + metal);
@@ -149,18 +156,18 @@ vec3 lightIt(vec3 world, vec3 n, vec3 albedo, float rough, float metal, vec3 glo
 vec3 through(vec3 world, vec3 c) {
     vec3 w = world - uEye;
     float d = length(w), r = length(world);
-    float eyeR = length(uEye), within = 1.0 - smoothstep(4960.0, 5030.0, eyeR), deepK = within * smoothstep(4420.0, 4560.0, eyeR);   // (no switch anywhere: a cut in the light is seen)
+    const float within = 0.0, deepK = 0.0;   // (the eye's place changes nothing: no mist, no darkening, the same air from the outside to the inside)
     if (world.y < 0.0) {
         float len = uEye.y > 0.0 ? d * (-world.y) / max(uEye.y - world.y, 0.5) : d;
         vec3 fog = (length(world.xz) > 4995.0 ? vec3(0.006, 0.075, 0.13) : vec3(0.002, 0.042, 0.058)) * (0.25 + 0.75 * exp(min(world.y, 0.0) / 260.0));
         c = mix(fog, c * exp(-len * vec3(0.016, 0.006, 0.004)), exp(-len / 120.0));
         if (uEye.y < 0.0) return c;
     }
-    float reach = mix(mix(34000.0, 19000.0, within), 900.0, deepK);
+    float reach = mix(34000.0, 19000.0, within);
     float t = exp(-d / reach);
     vec3 dark = mix(vec3(0.004, 0.008, 0.013), vec3(0.001, 0.003, 0.005), deepK);
     float shut = max(within, step(r, 4990.0));
-    float inside = max(within, step(r, 4990.0));
+    float inside = step(r, 4990.0);   // (only what is inside the shell is seen through the dark: the sea and the sky outside keep their own light, wherever the eye is, so that no region near the shell is blind)
     // (the sky is worked out only where some of it is seen: inside the ship none is, and it costs every pixel there its clouds)
     vec3 air = shut > 0.5 || within > 0.0 ? (inside >= 1.0 ? dark : mix(sky(normalize(vec3(w.x, max(w.y, 0.0) + 0.01 * d, w.z))), dark, inside)) : sky(normalize(vec3(w.x, max(w.y, 0.0) + 0.01 * d, w.z)));
     return mix(air, c, t);
@@ -464,14 +471,15 @@ void main() {
     float h = 0.0;
     if (out_ > 0.0) {
         float against = 1.0 + 0.45 * exp(-max(r - 5000.0, 0.0) / 55.0);
-        h = swell(p, slope) * out_ * far_ * against;
-        slope *= out_ * far_ * against;
+        float calmK = mix(1.0, 0.10, uNight);   // (at night the sea outside is calm)
+        h = swell(p, slope) * out_ * far_ * against * calmK;
+        slope *= out_ * far_ * against * calmK;
     }
     if (out_ < 1.0) {   // the lake: the rings, and the chop its thrashing leaves
         vec2 ring;
-        float near_ = 1.0 - smoothstep(2500.0, 6000.0, length(aAt));
+        float near_ = 1.0 - smoothstep(4000.0, 9000.0, length(aAt));
         h += lakeWave(p, ring) * (1.0 - out_) * near_;
-        float chop = uStir * uStir * (1.0 - out_) * (1.0 - smoothstep(700.0, 2200.0, length(aAt)));
+        float chop = uStir * uStir * (1.0 - out_) * (1.0 - smoothstep(1500.0, 4800.0, length(aAt)));
         vec3 w[3] = vec3[3](vec3(0.83, 0.55, 47.0), vec3(-0.60, 0.80, 71.0), vec3(0.20, -0.98, 113.0));
         for (int i = 0; i < 3; ++i) {
             float k = 6.2832 / w[i].z, a = dot(p, w[i].xy) * k - uTime * sqrt(9.81 * k) + 2.0 * noise(p / 160.0), amp = 0.9 + 0.55 * float(i);
@@ -516,6 +524,7 @@ void main() {
     vec2 q = vWorld.xz;
     float d = length(uEye - vWorld), px = d * uGrain / max(abs(v.y), 0.06), r = length(q);
     bool under = uEye.y < vWorld.y - 0.5, outer = r > 4995.0;
+    if (outer && length(uEye) < 4390.0) discard;   // (the sea outside is hidden only from deep inside, further than 600 m from the shell: near the shell it is always drawn)
     float hit = 0.0, ring = 0.0;
     for (int i = 0; i < 8; ++i) {
         if (uHit[i].w <= 0.0) continue;
@@ -525,7 +534,7 @@ void main() {
     vec3 c;
     float a, foam = 0.0;
     if (outer) {
-        vec2 g = vSlope + ripples(q, px, 26.0, 1.6, 5) * 0.11;
+        vec2 g = vSlope + ripples(q, px, 26.0, 1.6, 5) * 0.11 * mix(1.0, 0.12, uNight);
         vec3 n = normalize(vec3(-g.x, 1.0, -g.y));
         float f = 0.02 + 0.98 * pow(1.0 - clamp(dot(n, v), 0.08, 1.0), 5.0), from = r - 5000.0;
         float lit = fbm(q / 640.0);
@@ -540,15 +549,16 @@ void main() {
         foam = smoothstep(0.78 - 0.50 * thick, 0.98 - 0.42 * thick, lace) * smoothstep(0.03, 0.25, thick);
         foam += smoothstep(3.5, 10.0, vCrest) * smoothstep(0.52, 0.80, lace) * 0.9;
         foam += smoothstep(0.62, 0.80, lace) * smoothstep(0.0, 6.0, vCrest) * 0.35;   // (spindrift, streaked down the wind)
-        c += vec3(0.006, 0.050, 0.075) * thick;
-        c = mix(c, vec3(0.30, 0.37, 0.40), min(foam, 0.9));
+        c += vec3(0.006, 0.050, 0.075) * thick * (1.0 - 0.85 * uNight);
+        c = mix(c, vec3(0.30, 0.37, 0.40) * (1.0 - 0.85 * uNight), min(foam, 0.9) * (1.0 - 0.93 * uNight));
         a = under ? 0.55 : mix(0.995, 1.0, f);
     } else {
         float ri = distance(q, uIsle.xz), up_ = step(-30.0, uIsle.y);
         float calm = 0.15 + 0.55 * uDisturb * exp(-ri / 500.0) + 0.30 * uStir + 0.5 * hit;
         vec2 ring;
         float wave = lakeWave(q, ring);
-        vec2 g = ripples(q, px, 17.0, 0.75 + uStir, 6) * calm + ripples(q + 31.0, px, 1.9, 0.5, 4) * (0.22 + 0.1 * uStir) + vSlope + ring;
+        vec2 g = ripples(q, min(px, 0.9), 17.0, 0.75 + uStir, 6) * calm   // (the pool's own swell is never lost to height: only the fine ripples are left to the distance)
+        + 0.0 + ripples(q + 31.0, px, 1.9, 0.5, 4) * (0.22 + 0.1 * uStir) + vSlope + ring;
         g += vec2(sin(dot(q, vec2(0.021, 0.013)) - uTime * 0.42), sin(dot(q, vec2(-0.017, 0.024)) - uTime * 0.37)) * 0.008;
         float wakeFoam = 0.0, wakeHalo = 0.0;
         // The duck's wake: each point it passed sends a ring out, slower than the duck is fast, and the rings together are the V behind it, with
@@ -596,8 +606,9 @@ void main() {
                 vec2 qw = q + (vec2(noise(q * 1.7), noise(q * 1.7 + 7.3)) - 0.5) * 0.9;
                 float lace = 0.38 * noise(qw * 1.3) + 0.28 * mix(0.5, noise(qw * 4.0 + age * 0.2), f1) + 0.20 * mix(0.5, noise(qw * 11.0), f2) + 0.14 * mix(0.5, noise(qw * 28.0), f3);
                 float dens = max(coreD, innerD);
-                float foamC = smoothstep(0.70 - 0.55 * dens, 0.92 - 0.45 * dens, lace) * smoothstep(0.02, 0.18, dens);
-                float foamA = smoothstep(0.52 - 0.42 * armD, 0.78 - 0.30 * armD, lace) * smoothstep(0.03, 0.25, armD);
+                // (foam thins with age by its density alone, the lumps only making it lighter or heavier: a threshold on the lumps broke the old part of the wake into dashes while the part near the duck stayed whole)
+                float foamC = clamp(dens * 1.5 * (0.55 + 0.9 * lace), 0.0, 1.0);
+                float foamA = clamp(armD * (0.55 + 0.9 * lace), 0.0, 1.0);
                 wakeFoam = max(wakeFoam, max(foamC, foamA));
                 wakeHalo = max(wakeHalo, max(smoothstep(0.02, 0.5, haloD), smoothstep(0.02, 0.5, armH)) * (0.35 + 0.65 * lace));   // (patchy, not an even glow)
                 g += (vec2(noise(q * 3.0 + float(i)), noise(q * 3.0 - float(i))) - 0.5) * (coreD + innerD * 0.5) * 0.16;   // (the water is torn up where it is churned)
@@ -845,15 +856,237 @@ const char* kSkyFrag = R"(
 in vec2 vUV;
 out vec4 frag;
 uniform vec3 uX, uY, uZ;
-uniform float uMirror;
+uniform float uMirror, uPixelAngle;
+// The night: stars and the Milky Way, the moon, and the aurora, after Mriya's sky.
+uint hash_u(uint x) { x ^= x >> 16u; x *= 0x7feb352du; x ^= x >> 15u; x *= 0x846ca68bu; x ^= x >> 16u; return x; }
+float hash1u(uint x) { return float(hash_u(x) >> 8u) * (1.0 / 16777216.0); }
+float hash2i(ivec2 p) { return hash1u(uint(p.x) * 1597334677u ^ uint(p.y) * 3812015801u); }
+float snoise2(vec2 p) {
+    vec2 i = floor(p), f = p - i;
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash2i(ivec2(i)), hash2i(ivec2(i) + ivec2(1, 0)), u.x), mix(hash2i(ivec2(i) + ivec2(0, 1)), hash2i(ivec2(i) + ivec2(1, 1)), u.x), u.y);
+}
+float vnoise3(vec3 p) {
+    vec3 i = floor(p), f = p - i;
+    vec3 u = f * f * (3.0 - 2.0 * f);
+    ivec3 c = ivec3(i);
+    float n[8];
+    for (int k = 0; k < 8; ++k) {
+        ivec3 o = c + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+        n[k] = hash1u(uint(o.x) * 73856093u ^ uint(o.y) * 19349663u ^ uint(o.z) * 83492791u);
+    }
+    return mix(mix(mix(n[0], n[1], u.x), mix(n[2], n[3], u.x), u.y), mix(mix(n[4], n[5], u.x), mix(n[6], n[7], u.x), u.y), u.z);
+}
+vec3 stars(vec3 d) {
+    vec3 a = abs(d);
+    int face;
+    vec2 uv;
+    if (a.x >= a.y && a.x >= a.z) { face = d.x > 0.0 ? 0 : 1; uv = d.zy / a.x; }
+    else if (a.y >= a.z) { face = d.y > 0.0 ? 2 : 3; uv = d.xz / a.y; }
+    else { face = d.z > 0.0 ? 4 : 5; uv = d.xy / a.z; }
+    const float CELLS = 520.0;
+    vec2 g = (uv * 0.5 + 0.5) * CELLS;
+    vec3 sum = vec3(0.0);
+    ivec2 base = ivec2(floor(g));
+    float px = uPixelAngle * CELLS * 0.5;
+    float r = max(px * 2.0, 0.02);   // (a star over two pixels or so, never one: it would flicker as the view moves)
+    for (int y = -1; y <= 1; ++y)
+    for (int x = -1; x <= 1; ++x) {
+        ivec2 c = base + ivec2(x, y);
+        uint h = hash_u(uint(c.x) * 73856093u ^ uint(c.y) * 19349663u ^ uint(face) * 83492791u);
+        float pres = float(h & 4095u) / 4095.0;
+        if (pres > 0.022) continue;
+        vec2 pos = vec2(c) + vec2(hash1u(h ^ 0x1234u), hash1u(h ^ 0x5678u));
+        float mag = pow(hash1u(h ^ 0x9abcu), 14.0), temp = hash1u(h ^ 0xdef0u);
+        vec3 tint = temp < 0.12 ? vec3(1.0, 0.9, 0.78) : mix(vec3(0.86, 0.92, 1.0), vec3(0.72, 0.82, 1.0), temp);
+        float dd = length(g - pos) / r;
+        float twinkle = 0.94 + 0.06 * sin(uTime * (2.0 + temp * 4.0) + float(h & 255u));
+        sum += tint * exp(-dd * dd * 2.0) * (0.0025 + mag * 0.35) * twinkle * (0.64 / (r * r * 6.283));
+    }
+    return sum;
+}
+vec3 milkyWay(vec3 d) {
+    vec3 n = normalize(vec3(0.31, 0.82, -0.48));
+    float b = dot(d, n), band = exp(-b * b * 40.0);
+    if (band < 0.01) return vec3(0.0);
+    float clumps = vnoise3(d * 6.0) * 0.5 + vnoise3(d * 13.0) * 0.3 + vnoise3(d * 29.0) * 0.2;
+    float grain = vnoise3(d * 90.0) * 0.6 + vnoise3(d * 210.0) * 0.4;
+    float glow = band * (0.35 + 0.9 * clumps * clumps) * (0.7 + 0.6 * grain);
+    float lane = exp(-b * b * 900.0) * smoothstep(0.35, 0.75, vnoise3(d * 18.0 + 3.0));
+    return vec3(0.78, 0.82, 1.0) * glow * (1.0 - 0.5 * lane);
+}
+float noise1(float x) { return snoise2(vec2(x, 7.31)); }
+// The aurora: curtains 100 to 320 km up, marched as a volume (Mriya's), each a thin sheet on a folded line across the sky, green at its sharp lower
+// edge and fading to red and violet above, the light combed into vertical rays.
+vec3 aurora(vec3 d) {
+    float camh = max(uEye.y, 0.0) * 0.001;
+    float dy = max(d.y, 0.07);
+    const int N = 64;
+    const float H0 = 92.0, H1 = 320.0;
+    float dh = (H1 - H0) / float(N), ds = dh / dy;
+    float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    float tm = uTime;
+    vec3 col = vec3(0.0);
+    for (int i = 0; i < N; ++i) {
+        float h = H0 + (float(i) + jit) * dh;
+        float dist = (h - camh) / dy;
+        vec2 p = d.xz * dist;
+        float foot = dist * uPixelAngle;
+        float f1 = clamp(1.0 - foot * 0.5, 0.0, 1.0), f2 = clamp(1.0 - foot * 1.6, 0.0, 1.0);
+        float e = 0.0, lowh = 0.0;
+        for (int k = 0; k < 2; ++k) {
+            float zz = p.y + float(k) * 130.0;
+            float cell = floor(zz / 260.0);
+            float zl = zz - cell * 260.0 - 130.0;
+            float fk = hash2i(ivec2(int(cell), k + 3)) * 50.0, lit = hash2i(ivec2(int(cell), k + 11));
+            if (lit < 0.3) continue;
+            float x = p.x * 0.9 + fk * 37.0;
+            float zc = 55.0 * sin(x * 0.0065 + tm * 0.02 + fk) + 40.0 * (noise1(x * 0.012 + tm * 0.03 + fk) - 0.5) + 12.0 * (noise1(x * 0.05 - tm * 0.05 + fk) - 0.5);
+            float dz = abs(zl - zc);
+            float sheet = exp(-dz * dz / 18.0) * smoothstep(0.25, 0.6, noise1(x * 0.004 + fk + tm * 0.004)) * lit;
+            if (sheet < 0.002) continue;
+            float base = 100.0 + 14.0 * noise1(x * 0.02 + fk * 7.0);
+            float prof = smoothstep(base - 2.0, base + 2.5, h) * exp(-max(h - base, 0.0) / (40.0 + 30.0 * fract(fk)));
+            float r1 = noise1(x * 0.45 + tm * 0.4 + fk * 19.0), r2 = noise1(x * 1.3 - tm * 0.9 + fk * 3.0);
+            float rays = 0.25 + 0.75 * mix(0.2, pow(r1, 3.0), f1) + 0.35 * mix(0.13, pow(r2, 4.0), f2);
+            float s = sheet * prof * rays;
+            e += s;
+            lowh += s * smoothstep(base + 6.0, base, h);
+        }
+        vec3 c = mix(vec3(0.12, 1.0, 0.38), vec3(0.85, 0.12, 0.35), smoothstep(150.0, 240.0, h));
+        c = mix(c, vec3(0.55, 0.25, 1.0), smoothstep(250.0, 310.0, h) * 0.6);
+        col += (c * e + vec3(0.5, 0.2, 0.9) * lowh * 0.35) * ds;
+    }
+    return col * 0.0022 * smoothstep(0.04, 0.22, d.y);
+}
 void main() {
     vec2 q = vUV * 2.0 - 1.0;
     vec3 d = normalize(uX * q.x + uY * q.y + uZ);
-    vec3 c = sky(uMirror > 0.5 ? vec3(d.x, abs(d.y), d.z) : d);
-    c = mix(c, c * 1.1 + 0.015, 1.0 - smoothstep(4960.0, 5030.0, length(uEye)));   // (seen from the dark within, the day is bright)
+    vec3 dm = uMirror > 0.5 ? vec3(d.x, abs(d.y), d.z) : d;
+    vec3 c = sky(dm);
+    if (dm.y > -0.02) {
+        // the sun and the moon on their arcs: discs, the moon lit from the side the sun is on
+        float as = acos(clamp(dot(dm, uSunDir), -1.0, 1.0));
+        if (as < 0.0065) c += vec3(1.0, 0.93, 0.78) * 9.0 * (1.0 - smoothstep(0.0040, 0.0065, as)) * (1.0 - uNight * 0.0);
+        float am = acos(clamp(dot(dm, uMoonDir), -1.0, 1.0));
+        if (am < 0.0095) {
+            vec3 mz = uMoonDir, mx = normalize(cross(vec3(0.0, 1.0, 0.0), mz)), my = cross(mz, mx);
+            vec2 mq = vec2(dot(dm - mz, mx), dot(dm - mz, my)) / 0.0095;
+            float rr = dot(mq, mq);
+            if (rr < 1.0) {
+                vec3 nrm = vec3(mq, sqrt(1.0 - rr));
+                vec3 toSun = normalize(vec3(0.22, 0.12, 1.0));   // (nearly full: the light almost from behind the eye, a sliver of the edge in shade)
+                float lit = clamp(dot(nrm, toSun) * 1.5 + 0.35, 0.0, 1.0);
+                float maria = 0.75 + 0.25 * snoise2(mq * 3.0 + 7.0) - 0.2 * smoothstep(0.55, 0.7, snoise2(mq * 1.6 + 2.0));
+                c = mix(c, vec3(0.86, 0.90, 1.0) * 3.4 * lit * maria + vec3(0.02, 0.03, 0.05), 1.0 - smoothstep(0.93, 1.0, sqrt(rr)));
+            }
+        }
+        float nightK = smoothstep(0.35, 0.9, uNight);
+        if (nightK > 0.0) {
+            // the sky wheels about the pole as the hours go: the stars race when the clock is put on
+            const vec3 P = vec3(-0.4743, 0.6428, -0.6008);
+            float ang = -uHourAngle, ca = cos(ang), sa = sin(ang);
+            vec3 ds = dm * ca + cross(P, dm) * sa + P * (dot(P, dm) * (1.0 - ca));
+            c += (stars(ds) + milkyWay(ds) * 0.018) * nightK * 0.9;
+            float aur = smoothstep(0.6, 0.95, uNight);
+            if (aur > 0.0 && dm.y > 0.0) c += aurora(dm) * aur;
+        }
+    }
     if (uEye.y < 0.0) c = vec3(0.003, 0.05, 0.075) * (0.4 + 0.6 * exp(uEye.y / 200.0));
     frag = vec4(c, 1.0);
     gl_FragDepth = 1.0;
+}
+)";
+const char* kCloudFrag = R"(
+in vec2 vUV;
+out vec4 frag;
+uniform sampler2D uDepth;
+uniform vec3 uX, uY, uZ;
+// The storm: a deck of volumetric cloud outside the dome, from 1.6 km up to the height of the great holes. Never inside the dome, and none above it:
+// the sky over the storm is clear. (The march, the light march, the dual lobe phase and the dark undersides follow Mriya's clouds; the noise is
+// worked out here, not read from a texture.)
+const float kBase = 1600.0, kTop = 4300.0, kDome = 5000.0;
+float h3(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+float vn(vec3 p) {
+    vec3 i = floor(p), f = fract(p);
+    f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    return mix(mix(mix(h3(i), h3(i + vec3(1, 0, 0)), f.x), mix(h3(i + vec3(0, 1, 0)), h3(i + vec3(1, 1, 0)), f.x), f.y),
+               mix(mix(h3(i + vec3(0, 0, 1)), h3(i + vec3(1, 0, 1)), f.x), mix(h3(i + vec3(0, 1, 1)), h3(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+}
+float cfbm(vec3 p) {   // (billowy: the ridges of the noise folded up into heaps)
+    float s = 0.0, a = 0.5;
+    for (int i = 0; i < 4; ++i) { float n = vn(p); s += a * (1.0 - abs(2.0 * n - 1.0) * 0.6) * 0.8 + a * 0.2 * n; p = p * 2.03 + 17.1; a *= 0.5; }
+    return s;
+}
+float dens(vec3 p, float detail) {
+    float fadeNight = 1.0 - smoothstep(0.05, 0.6, uNight);   // (no clouds outside at night)
+    if (fadeNight <= 0.0) return 0.0;
+    float out_ = fadeNight * smoothstep(kDome + 1200.0, kDome + 2400.0, length(p));   // (never inside the dome, and a clearing round its shell: the holes are seen into from above the deck with no cloud between)
+    float h = (p.y - kBase) / (kTop - kBase);
+    if (out_ <= 0.0 || h <= 0.0 || h >= 1.0) return 0.0;
+    vec3 wind = vec3(uSkyClock * 11.0, 0.0, uSkyClock * 5.0);   // (the sky's own clock: the clouds race when the hours are put on)
+    float cover = 0.55 + 0.30 * (vn(vec3(p.xz / 9000.0 + 4.0, 0.5)) - 0.5) * 2.0;
+    float topH = 0.45 + 0.55 * vn(vec3(p.xz / 5200.0, 7.0));   // (each heap reaches its own height)
+    float prof = smoothstep(0.0, 0.07, h) * (1.0 - smoothstep(topH * 0.55, topH, h));
+    float n = cfbm((p + wind) / 1700.0);
+    float d = clamp((n - (1.0 - cover) * 0.85) * 4.5, 0.0, 1.0) * prof;
+    if (d > 0.0 && detail > 0.0) d = clamp(d - detail * 0.7 * (1.0 - vn((p + wind) / 300.0)), 0.0, 1.0);
+    return d * out_;
+}
+float hgp(float c, float g) { float k = 1.0 + g * g - 2.0 * g * c; return (1.0 - g * g) / (12.566 * k * sqrt(k)); }
+void main() {
+    vec2 q = vUV * 2.0 - 1.0;
+    vec3 ray = uX * q.x + uY * q.y + uZ;
+    float stretch = length(ray);
+    vec3 d = ray / stretch;
+    float depth = texture(uDepth, vUV).r;
+    float seen = depth >= 0.99999 ? 1e6 : (exp2(depth / uFcoef) - 1.0) * stretch;
+    frag = vec4(0.0, 0.0, 0.0, 1.0);
+    if (uNight > 0.97) return;   // (night: no cloud outside)
+    float t0 = 0.0, t1 = 1e6;
+    if (abs(d.y) < 1e-4) { if (uEye.y < kBase || uEye.y > kTop) return; }
+    else {
+        float ta = (kBase - uEye.y) / d.y, tb = (kTop - uEye.y) / d.y;
+        t0 = max(min(ta, tb), 0.0);
+        t1 = max(ta, tb);
+    }
+    float b = dot(uEye, d), c = dot(uEye, uEye) - kDome * kDome;
+    if (c < 0.0) t0 = max(t0, -b + sqrt(max(b * b - c, 0.0)));   // (from within the dome: the march begins where the ray leaves it)
+    t1 = min(min(t1, seen), 90000.0);
+    if (t1 <= t0) return;
+    const float ext = 0.0042;
+    vec3 sunCol = vec3(1.9, 1.65, 1.35) * 3.4 * uLightCol;
+    float cosT = dot(d, uSun);
+    float phase = mix(hgp(cosT, 0.7), hgp(cosT, -0.25), 0.3) * 6.0;
+    float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    float t = t0 + jit * (70.0 + t0 * 0.03);
+    vec3 S = vec3(0.0);
+    float T = 1.0, tw = 0.0, ww = 0.0;
+    for (int i = 0; i < 110; ++i) {
+        if (t >= t1 || T < 0.02) break;
+        float dt = 70.0 + t * 0.03;
+        vec3 p = uEye + d * (t + dt * 0.5);
+        float dn = dens(p, smoothstep(80000.0, 25000.0, t));
+        if (dn > 0.0) {
+            float od = 0.0, ls = 140.0;
+            for (int k = 0; k < 5; ++k) { od += dens(p + uSun * ls * (float(k) + 0.5), 0.0) * ls; ls *= 1.0; }
+            od *= ext;
+            float h = clamp((p.y - kBase) / (kTop - kBase), 0.0, 1.0);
+            vec3 L = sunCol * (exp(-od) + 0.3 * exp(-od * 0.22)) * phase * 0.35;
+            L += mix(vec3(0.010, 0.014, 0.020), vec3(0.14, 0.16, 0.20), h) * (0.4 + 1.4 * h);   // (the undersides are dark: a storm)
+            float sigma = dn * ext, st = exp(-sigma * dt);
+            S += T * L * (1.0 - st);
+            float w = T * (1.0 - st);
+            tw += w * t; ww += w;
+            T *= st;
+        }
+        t += dt;
+    }
+    if (ww > 0.0) {
+        float f = exp(-(tw / ww) / 50000.0);   // (far cloud goes to the colour of the horizon)
+        S = S * f + sky(vec3(d.x, 0.04, d.z)) * (1.0 - f) * (1.0 - T);
+    }
+    frag = vec4(S, T);
 }
 )";
 const char* kShaftFrag = R"(
@@ -901,7 +1134,7 @@ void main() {
         if (lit > 0.0) sum += lit * (0.55 + 0.9 * noise(vec2(p.x + p.y * 0.6, p.z - p.y * 0.6) / 170.0 + uTime * 0.012));
     }
     float toward = 1.0 + 1.6 * pow(max(dot(d, uSun), 0.0), 6.0);
-    frag = vec4(vec3(0.95, 0.93, 0.84) * (1.0 - exp(-sum * step_ / 5200.0)) * 0.12 * toward + beam, 1.0);
+    frag = vec4(vec3(0.95, 0.93, 0.84) * uLightCol * mix(1.0, 5.0, uNight) * (1.0 - exp(-sum * step_ / 5200.0)) * 0.12 * toward + beam, 1.0);
 }
 )";
 const char* kBlurFrag = R"(
@@ -923,11 +1156,34 @@ void main() {
 const char* kFinalFrag = R"(
 in vec2 vUV;
 out vec4 frag;
-uniform sampler2D uScene, uShafts, uBloom, uBloom2;
+uniform sampler2D uScene, uShafts, uBloom, uBloom2, uClouds, uSceneDepth;
+uniform vec2 uFullSize, uCloudSize;
 uniform vec2 uShaftStep;
 uniform float uExposure, uRed, uDark, uFade;
 void main() {
     vec3 c = texture(uScene, vUV).rgb;
+    // The storm was worked out at half the pixels, and is laid on at the full ones only from the texels that saw what this pixel sees: of those
+    // near it, the ones whose depth is this pixel's own. (An even average of them draws every edge of the ship in coarse steps.)
+    float dp = texelFetch(uSceneDepth, ivec2(vUV * uFullSize), 0).r;
+    vec2 cp = vUV * uCloudSize - 0.5;
+    ivec2 cn = ivec2(floor(cp + 0.5)), cmax = ivec2(uCloudSize) - 1;
+    vec4 cl = vec4(0.0), cnear = vec4(0.0);
+    float cw = 0.0, nearest = 1e9;
+    for (int i = -1; i <= 1; ++i)
+        for (int j = -1; j <= 1; ++j) {
+            ivec2 tc = clamp(cn + ivec2(i, j), ivec2(0), cmax);
+            vec2 uvT = (vec2(tc) + 0.5) / uCloudSize;
+            float dt = texelFetch(uSceneDepth, ivec2(uvT * uFullSize), 0).r;
+            vec2 off = vec2(tc) - cp;
+            float sp = exp(-dot(off, off) * 0.9), w = sp * exp(-abs(dp - dt) * 160.0);
+            vec4 v = texelFetch(uClouds, tc, 0);
+            cl += v * w;
+            cw += w;
+            float dist = dot(off, off) + abs(dp - dt) * 400.0;
+            if (dist < nearest) nearest = dist, cnear = v;
+        }
+    cl = cw > 1e-3 ? cl / cw : cnear;
+    c = c * cl.a + cl.rgb;   // (the storm over what is behind it: what still shows through in alpha)
     vec3 s = vec3(0.0);
     for (int i = -1; i <= 1; ++i)
         for (int j = -1; j <= 1; ++j) s += texture(uShafts, vUV + uShaftStep * vec2(i, j)).rgb;

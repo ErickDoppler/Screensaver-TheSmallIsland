@@ -38,7 +38,9 @@ struct Box {
 struct Breach {
     Vec3 dir, u, v;
     float angle, turn;
+    float elong = 0.0f, a1 = 0.22f, a2 = 0.14f, f1 = 5.0f;   // (the edge's form: how long the hole is across, and two lobes of its rim: each hole its own)
     bool open = true;
+    float rim(float phi) const { return 1.0f + elong * std::cos(2.0f * (phi - turn)) + a1 * std::sin(f1 * phi + turn) + a2 * std::sin((2.0f * f1 + 1.0f) * phi + 2.0f * turn); }
 };
 
 // A box as the card keeps it, for the works (nine million of them): its middle exact, its edges in half floats.

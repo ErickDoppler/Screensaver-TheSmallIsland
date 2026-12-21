@@ -40,6 +40,8 @@ void wormFrame(float z, out vec3 middle, out vec3 right, out vec3 up, out vec3 b
     up = normalize(up - back * dot(up, back));
     right = cross(up, back);
     if (z < 0.0) middle += back * z;
+    float zEnd = uWormStep * float(WORM_POINTS - 1);
+    if (z > zEnd) middle += back * (z - zEnd);   // (past the tail's end: straight on, not folded flat onto it: the fluke's blades reach beyond)
     wet = mix(uWormPoint[i].w, uWormPoint[i + 1].w, t) + max(-z, 0.0) / uWormSpeed;
 }
 void wormPlace(vec3 at, vec3 normal, int joint, out vec3 world, out vec3 n, out vec3 right, out vec3 back, out float wet) {   // wet: the seconds since it came out of the water
