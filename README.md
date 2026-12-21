@@ -40,7 +40,7 @@ duck. Afterwards the worm rests for a couple of minutes. The sea may toss the du
 | Shift | five times faster (the duck: four times) |
 | Q / E | slower / faster flying |
 | J | ten times as fast, on and off |
-| V | headset on and off |
+| V | headset on and off. Run by hand, the app also finds a headset by itself (`--novr` to stop that); started by Windows as the screen saver, it does not |
 | Print Screen | save the picture beside the program, and copy it |
 | F1 | help |
 | Esc | end |

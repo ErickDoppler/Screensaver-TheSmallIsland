@@ -325,7 +325,7 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 int main(int argc, char** argv) {
     int width = 0, height = 0, frames = 0, held = -1;
     double into = 0.0;
-    bool hidden = false, headset = false, noHeadset = false, help = false, drive = false;
+    bool hidden = false, headset = false, noHeadset = false, asSaver = false, help = false, drive = false;
     float startHour = 12.0f;
     int presses = 0;
     float duckX = 0.0f, duckZ = 0.0f;
@@ -347,7 +347,8 @@ int main(int argc, char** argv) {
         const char* a = argv[i];
         auto next = [&]() { return i + 1 < argc ? argv[++i] : ""; };
         if ((a[0] == '/' || a[0] == '-') && (a[1] == 'c' || a[1] == 'C' || a[1] == 'p' || a[1] == 'P') && (a[2] == 0 || a[2] == ':')) return 0;
-        if (!std::strcmp(a, "--window")) std::sscanf(next(), "%dx%d", &width, &height);
+        if ((a[0] == '/' || a[0] == '-') && (a[1] == 's' || a[1] == 'S') && a[2] == 0) asSaver = true;   // (Windows started it as the screen saver)
+        else if (!std::strcmp(a, "--window")) std::sscanf(next(), "%dx%d", &width, &height);
         else if (!std::strcmp(a, "--camera")) held = std::clamp(std::atoi(next()), 0, 9);
         else if (!std::strcmp(a, "--into")) into = std::atof(next());
         else if (!std::strcmp(a, "--frames")) frames = std::atoi(next());
@@ -472,7 +473,8 @@ int main(int argc, char** argv) {
     };
     if (headset) toHeadset(true);
     // A headset is looked for by itself: at the start, and again every little while until one is there (V puts it away, and then it is not looked for).
-    const bool lookFor = !headset && !noHeadset && !hidden && !dump && frames <= 0 && !grab;
+    // Not when Windows started it as the screen saver: nobody asked for the headset then (V still takes it up).
+    const bool lookFor = !asSaver && !headset && !noHeadset && !hidden && !dump && frames <= 0 && !grab;
     bool putAway = false;
     Uint64 lastLook = SDL_GetTicksNS();
     if (lookFor && vr::init("The Small Island")) faceCamera(), board = false;
