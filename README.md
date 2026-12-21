@@ -43,6 +43,7 @@ duck. Afterwards the worm rests for a couple of minutes. The sea may toss the du
 | 1 | the rubber duck |
 | 2 - 9, 0 | high circle, inner shell, the works, the island, light columns, low over the lake, the storm, in by a great way, up at the holes |
 | Enter | back to the film |
+| F | time of day: two hours on, with a fast-forward (starts at noon) |
 | Mouse | look round (round the duck) |
 | Wheel | zoom |
 | W A S D, Space, Ctrl | fly (the duck: W/S swim, A/D steer) |
