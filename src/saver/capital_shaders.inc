@@ -1002,6 +1002,7 @@ in vec2 vUV;
 out vec4 frag;
 uniform sampler2D uDepth;
 uniform vec3 uX, uY, uZ;
+uniform float uLoD;   // in a headset the march is coarser: two eyes at the headset's rate
 // The storm: a deck of volumetric cloud outside the dome, from 1.6 km up to the height of the great holes. Never inside the dome, and none above it:
 // the sky over the storm is clear. (The march, the light march, the dual lobe phase and the dark undersides follow Mriya's clouds; the noise is
 // worked out here, not read from a texture.)
@@ -1064,7 +1065,7 @@ void main() {
     float T = 1.0, tw = 0.0, ww = 0.0;
     for (int i = 0; i < 110; ++i) {
         if (t >= t1 || T < 0.02) break;
-        float dt = 70.0 + t * 0.03;
+        float dt = (70.0 + t * 0.03) * mix(1.0, 1.7, uLoD);
         vec3 p = uEye + d * (t + dt * 0.5);
         float dn = dens(p, smoothstep(80000.0, 25000.0, t));
         if (dn > 0.0) {

@@ -2025,6 +2025,7 @@ struct Renderer {
         // the storm
         common(cloud, s, vp, eye, 0.0f, far_);
         rays(cloud, rx, ry, rz);
+        glUniform1f(glGetUniformLocation(cloud, "uLoD"), out != 0 ? 1.0f : 0.0f);
         bind(cloud, "uDepth", 0, resolved.depthTex);
         full(cloud, clouds);
         mark("clouds");

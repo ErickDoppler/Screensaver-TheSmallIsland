@@ -448,7 +448,7 @@ int main(int argc, char** argv) {
     };
     faceCamera();
 
-    bool running = true, level = true;
+    bool running = true, blanked = false;
     int frame = 0, slow = 0, pace = -1;
     std::vector<float> times;   // (development) every frame's length
     float page = 0.0f, note = 0.0f;
@@ -564,17 +564,16 @@ int main(int argc, char** argv) {
             const vr::Input& pad = vr::input();
             in.gaze = room.out(vr::view(0)->basis.z * -1.0f);
             auto dead = [](float v) { return std::abs(v) < 0.18f ? 0.0f : v; };
-            const Vec3 push{dead(pad.stickX[0]), std::abs(pad.stickX[1]) < 0.6f ? dead(pad.stickY[1]) : 0.0f, dead(pad.stickY[0])};
+            const Vec3 push{dead(pad.stickX[0]), std::abs(pad.stickY[1]) > std::abs(pad.stickX[1]) ? dead(pad.stickY[1]) : 0.0f, dead(pad.stickY[0])};
             in.move = in.move + push;
             if (std::max(pad.squeeze[0], pad.squeeze[1]) > 0.5f) in.fast = true;
             if (length(push) > 0.0f) {
                 touched = true;
                 if (world.mode() == island::Mode::Film) world.seize();
             }
-            if (std::abs(pad.stickX[1]) < 0.3f) level = true;
-            else if (std::abs(pad.stickX[1]) > 0.7f && level) {
-                level = false;
-                room.yaw -= (pad.stickX[1] > 0.0f ? 1.0f : -1.0f) * kPi / 6.0f;
+            if (std::abs(pad.stickX[1]) > 0.18f && std::abs(pad.stickX[1]) >= std::abs(pad.stickY[1])) {   // (the right stick turns the room smoothly, about 100 degrees a second at the end)
+                const float s = (std::abs(pad.stickX[1]) - 0.18f) / 0.82f;
+                room.yaw -= (pad.stickX[1] > 0.0f ? 1.0f : -1.0f) * s * 1.75f * dt;
                 touched = true;
             }
             const int now_ = world.camera() < 0 ? -1 : world.camera();
@@ -650,9 +649,18 @@ int main(int argc, char** argv) {
                     pages.standing(look, boardAt, boardRight, words == kHelp ? 1.9f : 1.1f, smoothstep(0.0f, 1.0f, page));
                 }
             }
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
-            glViewport(0, 0, w, h);
-            pages.mirror(vr::view(0)->texture, vr::view(0)->width, vr::view(0)->height, w, h, linear);
+            // Nothing is mirrored onto the screen while the headset is worn: the picture is for the eyes, and a window swapped beside it costs a frame
+            // of the headset's time (and tears). The window is blanked once, and left alone.
+            (void)linear;
+            if (!blanked) {
+                glBindFramebuffer(GL_FRAMEBUFFER, 0);
+                glViewport(0, 0, w, h);
+                glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+                glClear(GL_COLOR_BUFFER_BIT);
+                glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+                SDL_GL_SwapWindow(win);
+                blanked = true;
+            }
         } else {
             setPace(1);
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -686,7 +694,7 @@ int main(int argc, char** argv) {
             wanted_picture = false;
         }
         if (worn) vr::endFrame();
-        SDL_GL_SwapWindow(win);
+        if (!stereo) blanked = false, SDL_GL_SwapWindow(win);
         if (last) running = false;
     }
     if (frames > 0) {
