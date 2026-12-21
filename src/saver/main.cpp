@@ -449,6 +449,7 @@ int main(int argc, char** argv) {
     faceCamera();
 
     bool running = true, blanked = false;
+    std::int64_t shownWas = 0;
     int frame = 0, slow = 0, pace = -1;
     std::vector<float> times;   // (development) every frame's length
     float page = 0.0f, note = 0.0f;
@@ -547,7 +548,16 @@ int main(int argc, char** argv) {
             }
         }
         const Uint64 now = SDL_GetTicksNS();
-        const float real = static_cast<float>(static_cast<double>(now - was) * 1e-9), dt = dump ? 1.0f / 60.0f : std::min(real, 0.1f);
+        const float real = static_cast<float>(static_cast<double>(now - was) * 1e-9);
+        float dt = dump ? 1.0f / 60.0f : std::min(real, 0.1f);
+        if (stereo && !dump) {
+            // In the headset the world is stepped by the time between the frames' display times, not by the clock of the loop: the loop's own time
+            // wanders by a millisecond or two a frame, and the eyes see that as the worm and the turning going forward, back and forward again.
+            const std::int64_t shown = vr::displayTimeNs();
+            if (shownWas > 0 && shown > shownWas) dt = std::min(static_cast<float>(static_cast<double>(shown - shownWas) * 1e-9), 0.1f);
+            else dt = 1.0f / vr::displayRate();
+            shownWas = shown;
+        } else shownWas = 0;
         was = now;
         if (frame > 2 && real > (stereo ? 1.5f / vr::displayRate() : 0.0185f)) ++slow;
         if (frame > 2) times.push_back(real);

@@ -960,6 +960,7 @@ float displayRate() {
     const double ns = static_cast<double>(g.frame.predictedDisplayPeriod);
     return ns > 1.0e6 ? static_cast<float>(1.0e9 / ns) : 72.0f;
 }
+std::int64_t displayTimeNs() { return static_cast<std::int64_t>(g.frame.predictedDisplayTime); }
 const Input& input() { return g.in; }
 
 // --------------------------------------------------------------- a frame --

@@ -69,6 +69,8 @@ bool running();   // a session is up and drawing
 void setRenderScale(float scale);
 // The headset's refresh rate, as the runtime last gave it.
 float displayRate();
+// When this frame will be on the headset's screens, in nanoseconds (the runtime's own clock): what the world should be as of, and what the poses are for.
+std::int64_t displayTimeNs();
 
 // Waits for the runtime's cadence and takes this frame's poses. False when
 // the runtime says not to draw - the headset is off, the session is idle.
